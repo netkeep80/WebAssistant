@@ -7,14 +7,18 @@ import os
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+import time
+from concurrent.futures import Future
+from http.client import IncompleteRead
 import socket
 import socketserver
 import selectors
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
 from urllib.request import (HTTPRedirectHandler, ProxyHandler, Request, build_opener)
 
 LIMIT = 256 * 1024 * 1024
+MAX_PARALLEL_FETCHES = 4
 
 
 def digest(data):
@@ -45,7 +49,7 @@ class RestrictedRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, platform):
+def fetch_once(url, platform):
     # Не использовать произвольные прокси и не пересылать заголовки клиента.
     opener = build_opener(ProxyHandler({}), RestrictedRedirect(platform))
     request = Request(url, headers={"Accept-Encoding": "identity"})
@@ -70,12 +74,36 @@ def fetch(url, platform):
         return response.status, data
 
 
+def transient(exc):
+    if isinstance(exc, HTTPError):
+        return exc.code in (408, 429, 500, 502, 503, 504)
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    if isinstance(exc, socket.gaierror):
+        return exc.errno == socket.EAI_AGAIN
+    return isinstance(exc, (TimeoutError, ConnectionError, IncompleteRead))
+
+
+def fetch(url, platform):
+    # Один ограниченный повтор только для временной ошибки транспорта/HTTP.
+    for attempt in (1, 2):
+        try:
+            return fetch_once(url, platform)
+        except Exception as exc:
+            if attempt == 2 or not transient(exc):
+                raise
+            print(f"ALT_CACHE_FETCH_RETRY attempt={attempt} error={type(exc).__name__}: {exc} url={url}", flush=True)
+            time.sleep(1)
+
+
 class Snapshot:
     def __init__(self, root, platform, mode):
         self.root = Path(root)
         self.platform = platform
         self.mode = mode
         self.lock = threading.Lock()
+        self.inflight = {}
+        self.fetch_slots = threading.BoundedSemaphore(MAX_PARALLEL_FETCHES)
         self.manifest = self.root / "manifest.json"
         self.objects = self.root / "objects"
         if mode == "record":
@@ -127,19 +155,54 @@ class Snapshot:
         if not allowed(url, self.platform):
             raise ValueError("URL за пределами разрешённой ветки ALT")
         with self.lock:
-            if url in self.records:
-                return self.read(self.records[url])
-            if self.mode != "record":
-                raise KeyError("URL отсутствует в снимке")
-            status, data = fetch(url, self.platform)
+            entry = self.records.get(url)
+            if entry is None:
+                if self.mode != "record":
+                    raise KeyError("URL отсутствует в снимке")
+                pending = self.inflight.get(url)
+                owner = pending is None
+                if owner:
+                    pending = self.inflight[url] = Future()
+        if entry is not None:
+            return self.read(entry)
+        if not owner:
+            return pending.result()
+        try:
+            queued = time.monotonic()
+            with self.fetch_slots:
+                started = time.monotonic()
+                status, data = fetch(url, self.platform)
+                elapsed = time.monotonic() - started
             sha = digest(data)
             path = self.objects / sha
-            if not path.exists():
-                path.write_bytes(data)
-            self.records[url] = {"status": status, "sha256": sha, "size": len(data)}
-            self.save()
-            print(f"ALT_CACHE_RECORD status={status} bytes={len(data)} url={url}", flush=True)
-            return status, data
+            # Блокировка защищает только фиксацию, никогда сетевую загрузку.
+            with self.lock:
+                created = not path.exists()
+                tmp = path.with_suffix(".new")
+                try:
+                    if created:
+                        tmp.write_bytes(data)
+                        os.replace(tmp, path)
+                    self.records[url] = {"status": status, "sha256": sha, "size": len(data)}
+                    self.save()
+                except BaseException:
+                    self.records.pop(url, None)
+                    if created:
+                        path.unlink(missing_ok=True)
+                    tmp.unlink(missing_ok=True)
+                    (self.root / "manifest.new").unlink(missing_ok=True)
+                    raise
+            print(f"ALT_CACHE_RECORD status={status} bytes={len(data)} "
+                  f"wait={started-queued:.2f}s fetch={elapsed:.2f}s url={url}", flush=True)
+            result = status, data
+            pending.set_result(result)
+            return result
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                self.inflight.pop(url, None)
 
 
 def serve(args):
@@ -164,6 +227,7 @@ def serve(args):
                 # Даже если APT допускает частичный отказ update, harness отклонит прогон.
                 with open(args.error_file, "a", encoding="utf-8") as stream:
                     stream.write(f"{type(exc).__name__}: {exc}: {self.path}\n")
+                print(f"ALT_CACHE_FETCH_FAILURE {type(exc).__name__}: {exc} url={self.path}", flush=True)
                 self.send_error(502, "Snapshot failure")
                 return
             self.send_response(status)
@@ -214,7 +278,12 @@ def relay(args):
                         for key, _ in selector.select():
                             data = key.fileobj.recv(65536)
                             if data:
-                                key.data.sendall(data)
+                                try:
+                                    key.data.sendall(data)
+                                except (BrokenPipeError, ConnectionResetError) as exc:
+                                    direction = "client->proxy" if key.fileobj is self.request else "proxy->client"
+                                    print(f"ALT_CACHE_RELAY_DISCONNECT direction={direction} error={exc}", flush=True)
+                                    return
                             else:
                                 selector.unregister(key.fileobj)
                                 try:

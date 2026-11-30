@@ -5,11 +5,14 @@ import socket
 import subprocess
 import sys
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError, URLError
 import http.client
 import unittest
 from unittest.mock import patch
 
-from alt_snapshot_proxy import Snapshot, allowed
+from alt_snapshot_proxy import Snapshot, allowed, fetch, MAX_PARALLEL_FETCHES
 
 URL = "http://ftp.altlinux.org/pub/distributions/ALTLinux/p10/branch/x86_64/base/pkglist.classic.xz"
 MISSING = URL + ".missing"
@@ -111,6 +114,99 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(writer.records, {})
             with self.assertRaises(ValueError):
                 Snapshot(root, "p10", "replay")
+
+
+    def test_slow_url_does_not_block_independent_url_and_coalesces_duplicates(self):
+        with tempfile.TemporaryDirectory() as root:
+            writer = Snapshot(root, "p10", "record")
+            entered, release = threading.Event(), threading.Event()
+            calls = []
+            def slow(url, platform):
+                calls.append(url)
+                if url == URL:
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("test gate")
+                return 200, b"same bytes"
+            with patch("alt_snapshot_proxy.fetch", side_effect=slow):
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    first = pool.submit(writer.get, URL)
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        duplicates = [pool.submit(writer.get, URL) for _ in range(5)]
+                        other = pool.submit(writer.get, MISSING)
+                        self.assertEqual(other.result(timeout=2), (200, b"same bytes"))
+                        self.assertFalse(first.done())
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result(timeout=2), (200, b"same bytes"))
+                    for future in duplicates:
+                        self.assertEqual(future.result(timeout=2), (200, b"same bytes"))
+            self.assertCountEqual(calls, [URL, MISSING])
+            self.assertEqual(len(list(writer.objects.iterdir())), 1)
+            reader = Snapshot(root, "p10", "replay")
+            self.assertEqual(reader.get(URL), reader.get(MISSING))
+            self.assertEqual(set(reader.records), {URL, MISSING})
+
+    def test_parallelism_is_bounded(self):
+        with tempfile.TemporaryDirectory() as root:
+            writer = Snapshot(root, "p10", "record")
+            lock, full, release = threading.Lock(), threading.Event(), threading.Event()
+            active = peak = 0
+            def load(url, platform):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                    if active == MAX_PARALLEL_FETCHES:
+                        full.set()
+                try:
+                    if not release.wait(5):
+                        raise TimeoutError("test gate")
+                    return 200, url.encode()
+                finally:
+                    with lock:
+                        active -= 1
+            urls = [URL + str(i) for i in range(2 * MAX_PARALLEL_FETCHES)]
+            with patch("alt_snapshot_proxy.fetch", side_effect=load):
+                with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+                    tasks = [pool.submit(writer.get, url) for url in urls]
+                    try:
+                        self.assertTrue(full.wait(3))
+                    finally:
+                        release.set()
+                    for task in tasks:
+                        task.result(timeout=3)
+            self.assertEqual(peak, MAX_PARALLEL_FETCHES)
+            self.assertEqual(set(Snapshot(root, "p10", "replay").records), set(urls))
+
+    def test_failed_manifest_commit_leaves_no_object_or_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            writer = Snapshot(root, "p10", "record")
+            with patch("alt_snapshot_proxy.fetch", return_value=(200, b"data")), \
+                 patch.object(writer, "save", side_effect=OSError("disk failure")):
+                with self.assertRaises(OSError):
+                    writer.get(URL)
+            self.assertEqual(writer.records, {})
+            self.assertEqual(list(writer.objects.iterdir()), [])
+            self.assertEqual(json.loads(writer.manifest.read_text())["records"], {})
+            self.assertEqual(writer.inflight, {})
+
+    def test_transient_retry_bounded_and_integrity_failure_not_retried(self):
+        with patch("alt_snapshot_proxy.time.sleep"):
+            for exc in (TimeoutError("slow"), URLError(ConnectionResetError()),
+                        HTTPError(URL, 503, "busy", {}, None)):
+                with patch("alt_snapshot_proxy.fetch_once", side_effect=[exc, (200, b"ok")]) as call:
+                    self.assertEqual(fetch(URL, "p10"), (200, b"ok"))
+                    self.assertEqual(call.call_count, 2)
+            with patch("alt_snapshot_proxy.fetch_once", side_effect=TimeoutError) as call:
+                with self.assertRaises(TimeoutError):
+                    fetch(URL, "p10")
+                self.assertEqual(call.call_count, 2)
+            with patch("alt_snapshot_proxy.fetch_once", side_effect=ValueError("invalid bytes")) as call:
+                with self.assertRaises(ValueError):
+                    fetch(URL, "p10")
+                self.assertEqual(call.call_count, 1)
 
 
 if __name__ == "__main__":
