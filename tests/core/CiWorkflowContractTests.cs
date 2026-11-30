@@ -180,7 +180,11 @@ public sealed class CiWorkflowContractTests
         Assert.DoesNotContain("pull_request_target:", workflow, StringComparison.Ordinal);
         Assert.Contains("platform: [p10, p11]", workflow, StringComparison.Ordinal);
         var script = ReadRequired(Path.Combine(root, "tests", "linux-systemd", "cache", "run-cache-lifecycle.sh"));
-        Assert.Contains("for mode in record replay; do", script, StringComparison.Ordinal);
+        Assert.Contains("modes=(record replay)", script, StringComparison.Ordinal);
+        Assert.Contains("config=\"$work/$mode-apt.conf\"", script, StringComparison.Ordinal);
+        Assert.Contains("if [[ \"$mode\" == record ]]; then\n        printf '%s\\n' 'Acquire::http::Timeout \"600\";' >> \"$config\"\n    fi", script.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.Contains("apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=5 update", script, StringComparison.Ordinal);
+        Assert.Contains("grep -Fx 'Acquire::http::Timeout \"600\";'", script, StringComparison.Ordinal);
         Assert.Contains("docker save", script, StringComparison.Ordinal);
         Assert.Contains("docker load", script, StringComparison.Ordinal);
         Assert.Contains("cmp \"$evidence/base-rpms.txt\" \"$evidence/cache-rpms.txt\"", script, StringComparison.Ordinal);
@@ -212,6 +216,20 @@ public sealed class CiWorkflowContractTests
         Assert.Contains("docker pull", script, StringComparison.Ordinal);
         Assert.Contains("pair_ref:ready", script, StringComparison.Ordinal);
         Assert.DoesNotContain("docker run", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AltCacheConsumer_RemainsReadOnlyAndUsesPinnedPair()
+    {
+        var root = FindRepositoryRoot();
+        var workflow = ReadRequired(Path.Combine(root, ".github", "workflows", "alt-cache-consumer.yml"));
+        Assert.Contains("contents: read", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("packages: write", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("pull_request_target:", workflow, StringComparison.Ordinal);
+        var script = ReadRequired(Path.Combine(root, "tests", "linux-systemd", "cache", "consume-cache.py"));
+        Assert.Contains("pair@\" + args.pin", script, StringComparison.Ordinal);
+        Assert.Contains("INVALID никогда не преобразуется в STALE/INCOMPATIBLE", script, StringComparison.Ordinal);
+        Assert.Contains("run-installer-acceptance.sh", script, StringComparison.Ordinal);
     }
 
     [Fact]
