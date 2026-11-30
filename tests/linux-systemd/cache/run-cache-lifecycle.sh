@@ -15,8 +15,6 @@ work="$(mktemp -d)"
 snapshot="$work/snapshot"
 replay="$work/replay"
 mkdir "$snapshot" "$replay"
-config="$work/apt.conf"
-printf '%s\n' 'Acquire::http::Proxy "http://127.0.0.1:18765/";' > "$config"
 sidecar=""
 pack=""
 probe_container=""
@@ -83,6 +81,12 @@ fi
 
 # Один netns на фазу: отдельный sidecar переживает перезапуск systemd-контейнера.
 for mode in "${modes[@]}"; do
+    config="$work/$mode-apt.conf"
+    printf '%s\n' 'Acquire::http::Proxy "http://127.0.0.1:18765/";' > "$config"
+    # Запись ждёт полный проверяемый ответ прокси; replay не получает увеличенный timeout.
+    if [[ "$mode" == record ]]; then
+        printf '%s\n' 'Acquire::http::Timeout "600";' >> "$config"
+    fi
     data="$snapshot"
     image="$base_id"
     if [[ "$mode" == replay ]]; then data="$replay"; image="$cache_id"; fi
@@ -142,6 +146,9 @@ for mode in "${modes[@]}"; do
     docker rm "$probe_container" >/dev/null
     probe_container=""
     grep -F 'Acquire::http::Proxy "http://127.0.0.1:18765/";' "$evidence/$mode-apt-config.log"
+    if [[ "$mode" == record ]]; then
+        grep -Fx 'Acquire::http::Timeout "600";' "$evidence/$mode-apt-config.log"
+    fi
     [[ -s "$evidence/$mode-probe.log" && ! -s "$work/$mode.errors" ]]
     rm "$work/$mode.probe"
     echo "ALT_CACHE_LIFECYCLE_PROBE=PASS mode=$mode"
