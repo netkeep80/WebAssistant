@@ -47,12 +47,24 @@ wait_ready() {
     done
     return 1
 }
+# Пятый/шестой аргументы — только проверенные потребителем image ID и снимок.
+replay_only=false
+modes=(record replay)
+if [[ -n "${5:-}" || -n "${6:-}" ]]; then
+    [[ -z "${4:-}" && "${5:-}" =~ ^sha256:[0-9a-f]{64}$ && -d "${6:-}" ]]
+    replay_only=true
+    modes=(replay)
+    cache_id="$5"
+    base_id="$cache_id"
+    cp -a "$6/." "$replay/"
+else
 base_ref="registry.altlinux.org/$platform/alt:latest"
 docker pull "$base_ref"
 base_id="$(docker image inspect -f '{{.Id}}' "$base_ref")"
 docker image inspect -f '{{json .RepoDigests}}' "$base_ref" > "$evidence/base-repo-digests.json"
 docker image inspect -f '{{.Architecture}}' "$base_id" | grep -x amd64
 printf '%s\n' "$base_id" > "$evidence/base-image-id.txt"
+fi
 source_sha="$(git rev-parse HEAD)"
 python3 - "$artifact.provenance.json" "$source_sha" <<'PY'
 import json, sys
@@ -70,7 +82,7 @@ if docker run --rm --pull=never --network none --entrypoint rpm "$base_id" -q sa
 fi
 
 # Один netns на фазу: отдельный sidecar переживает перезапуск systemd-контейнера.
-for mode in record replay; do
+for mode in "${modes[@]}"; do
     data="$snapshot"
     image="$base_id"
     if [[ "$mode" == replay ]]; then data="$replay"; image="$cache_id"; fi
@@ -213,6 +225,10 @@ PY
         echo "ALT_CACHE_LOCAL_IMAGE_ROUNDTRIP=PASS"
     fi
 done
+if [[ "$replay_only" == true ]]; then
+    echo "ALT_CACHE_CONSUMER_REPLAY=PASS platform=$platform"
+    exit 0
+fi
 cmp "$evidence/record-inventory.txt" "$evidence/replay-inventory.txt"
 echo "ALT_CACHE_FULL_LIFECYCLE_EQUIVALENCE=PASS platform=$platform"
 # Экспорт только после полного успешного record/replay и сравнения inventory.
