@@ -14,7 +14,7 @@ jobs:
   evidence:
     if: github.repository == 'netkeep80/WebAssistant' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - name: Получить только существующие свидетельства R2
         env:
@@ -26,7 +26,9 @@ jobs:
             gh run download 46623332116 --repo netkeep80/WebAssistant \
               --name "alt-cache-producer-evidence-$p-1" --dir "$RUNNER_TEMP/source-evidence/$p"
           done
-      - name: Проверить точные адреса SRPM
+          gh run download 46645798762 --repo netkeep80/WebAssistant \
+            --name alt-cache-srpm-evidence --dir "$RUNNER_TEMP/source-evidence/previous"
+      - name: Проверить особые лицензии и EULA
         shell: bash
         run: |
           set -euo pipefail
@@ -109,44 +111,143 @@ jobs:
                   candidates.append(item)
           require(len(candidates) == 423, "Полнота списка")
 
+          import base64
+          import shutil
+          import subprocess
+          import tempfile
+
+          # Повторно используем прежние HTTP HEAD-свидетельства, а не 423 запроса.
+          prior = read(root / "previous" / "srpm-availability.json")
+          require(prior["producer_head"] == head and prior["producer_run"] == 46623332116,
+                  "Идентичность прежней проверки")
+          index = {(x["platform"], x["srpm"]): x for x in prior["results"]}
+          require(len(prior["results"]) == len(index) == len(candidates), "Полнота прежней проверки")
+          for item in candidates:
+              old = index[item["platform"], item["srpm"]]
+              require(all(old[k] == item[k] for k in ("url", "labels", "packages")) and
+                      old["status"] == "HEAD_200" and old["http_status"] == 200 and
+                      old["content_type"] == "application/x-redhat-package-manager",
+                      "Соответствие прежней проверки")
+          special = {"None", "Distributable", "Sleepycat", "OpenSSL", "ALT-Cyrus"}
+          targets = [x for x in candidates if special.intersection(x["labels"])]
+          require(len(targets) == 9, "Область точечной проверки")
+          out = root / "special"
+          out.mkdir()
+          result = dict(schema=1, producer_run=46623332116, producer_head=head,
+                        publication="NOT_AUTHORIZED", bases=[], sources=[])
+          def save():
+              (out / "special-license-evidence.json").write_text(
+                  json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+          save()
+
           class NoRedirect(HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   return None
 
-          def probe(item):
-              result = dict(item, status="NOT_VERIFIED", http_status=None,
-                            content_length=None, checked_at=datetime.now(timezone.utc).isoformat())
-              try:
-                  opener = build_opener(ProxyHandler({}), NoRedirect())
-                  with opener.open(Request(item["url"], method="HEAD",
-                                           headers={"Accept-Encoding": "identity"}), timeout=12) as res:
-                      result["http_status"] = res.status
-                      result["content_length"] = res.headers.get("Content-Length")
-                      result["content_type"] = res.headers.get("Content-Type")
-                      result["status"] = "HEAD_200" if res.status == 200 else "OTHER_HTTP"
-              except HTTPError as exc:
-                  result["http_status"] = exc.code
-                  result["status"] = "HTTP_404" if exc.code == 404 else "OTHER_HTTP"
-                  exc.close()
-              except (URLError, TimeoutError, OSError) as exc:
-                  result["status"] = "TRANSPORT_ERROR"
-                  result["error"] = str(exc)[:300]
-              return result
+          def cmd(*args, **kw):
+              return subprocess.run(args, check=True, stdout=subprocess.PIPE, **kw).stdout
 
-          with ThreadPoolExecutor(max_workers=6) as pool:
-              results = list(pool.map(probe, candidates))
-          summary = dict(Counter(x["status"] for x in results))
-          output = dict(schema=1, producer_run=46623332116, producer_head=head,
-                        publication="NOT_AUTHORIZED", method="HTTPS HEAD only; no source bytes verified",
-                        summary=summary, results=results)
-          (root / "srpm-availability.json").write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n")
-          print("ALT_SRPM_EVIDENCE=" + json.dumps(summary, sort_keys=True))
+          def container(image, program, *args, mount=None):
+              common = ["docker", "run", "--rm", "--pull=never", "--network", "none",
+                        "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+              if mount is not None:
+                  common += ["--mount", f"type=bind,source={mount},target=/sources,readonly"]
+              return cmd(*common, "--entrypoint", program, image, *args)
+
+          def query_spec(cpio):
+              # Чтение архива без распаковки в файловую систему и исполнения spec.
+              files = cmd("cpio", "-it", "--quiet", input=cpio).decode("utf-8").splitlines()
+              specs = [name for name in files if name.endswith(".spec")]
+              require(len(specs) == 1, "Ожидается один spec")
+              spec = cmd("cpio", "-i", "--to-stdout", "--quiet", "--", specs[0], input=cpio)
+              decoded = spec.decode("utf-8", errors="replace")
+              selected = [line for line in decoded.splitlines()
+                          if re.match(r"^\s*(License\s*:|Source\d*\s*:|Patch\d*\s*:|Requires(?:\([^)]*\))?\s*:|%package\b)", line, re.I)]
+              return dict(files=files, spec_sha256=hashlib.sha256(spec).hexdigest(),
+                          spec_license_source_requires=selected)
+
+          require(shutil.which("cpio"), "cpio не установлен на runner")
+          for platform in expected:
+              meta = read(root / platform / "metadata.json")
+              digest = meta["base_repo_digests"]
+              require(len(digest) == 1 and re.fullmatch(
+                  rf"registry\.altlinux\.org/{platform}/alt@sha256:[0-9a-f]{{64}}", digest[0]), "Base ref")
+              image = digest[0]
+              cmd("docker", "pull", image)
+              actual = cmd("docker", "image", "inspect", "-f", "{{.Id}}", image).decode().strip()
+              require(actual == meta["base_image_id"], "Base image ID")
+              notes_paths = container(image, "rpm", "-ql", "branding-alt-container-notes").decode().splitlines()
+              notes = []
+              for i, path in enumerate(notes_paths):
+                  if not re.search(r"licen[cs]e|eula|notes|copying", path, re.I):
+                      continue
+                  try:
+                      data = container(image, "/bin/sh", "-c",
+                          'test -f "$1" && test "$(wc -c < "$1")" -le 1048576 && cat "$1"', "sh", path)
+                  except subprocess.CalledProcessError:
+                      continue
+                  # Лицензионные материалы/уведомления, не бинарные пакеты.
+                  try:
+                      data.decode("utf-8")
+                  except UnicodeDecodeError:
+                      continue
+                  name = f"{platform}-notes-{i:02d}.txt"
+                  (out / name).write_bytes(data)
+                  notes.append(dict(path=path, artifact=name, sha256=hashlib.sha256(data).hexdigest(),
+                                    size=len(data)))
+              provides = container(image, "rpm", "-q", "--provides", "libdb4.7").decode().splitlines()
+              db_requires = {}
+              for capability in sorted({line.split(" = ")[0] for line in provides if ".so" in line}):
+                  p = subprocess.run(["docker", "run", "--rm", "--pull=never", "--network", "none",
+                      "--read-only", "--cap-drop", "ALL", "--entrypoint", "rpm", image,
+                      "-q", "--whatrequires", capability], text=True, capture_output=True)
+                  db_requires[capability] = dict(exit_code=p.returncode, stdout=p.stdout.strip(),
+                                                  stderr=p.stderr.strip())
+              result["bases"].append(dict(platform=platform, ref=image, image_id=actual,
+                   notes_paths=notes_paths, notes=notes, libdb_provides=provides, base_whatrequires=db_requires))
+              save()
+              with tempfile.TemporaryDirectory(prefix="wa-srpm-evidence-") as work:
+                  folder = Path(work) / "sources"
+                  folder.mkdir()
+                  folder.chmod(0o755)
+                  for item in (x for x in targets if x["platform"] == platform):
+                      path = folder / item["srpm"]
+                      old = index[platform, item["srpm"]]
+                      length = int(old["content_length"])
+                      require(0 < length < 64*1024*1024, "Граница размера SRPM")
+                      opener = build_opener(ProxyHandler({}), NoRedirect())
+                      with opener.open(Request(item["url"], headers={"Accept-Encoding": "identity"}), timeout=90) as res:
+                          require(res.status == 200, "HTTP GET")
+                          with path.open("xb") as stream:
+                              remaining = length
+                              while remaining:
+                                  block = res.read(min(remaining, 1024*1024))
+                                  require(bool(block), "Неполный SRPM")
+                                  stream.write(block)
+                                  remaining -= len(block)
+                              require(not res.read(1), "SRPM больше HEAD")
+                      path.chmod(0o444)
+                      remote = "/sources/" + path.name
+                      header = container(image, "rpm", "-qp", "--qf",
+                          "%{NAME}-%{VERSION}-%{RELEASE}.src.rpm\t%{LICENSE}\t%{SOURCEPACKAGE}\n",
+                          remote, mount=folder).decode().strip().split("\t")
+                      require(len(header) == 3 and header[0] == item["srpm"] and header[2] == "1",
+                              "Идентичность исходного RPM")
+                      cpio = container(image, "rpm2cpio", remote, mount=folder)
+                      record = dict(item, size=length, sha256=sha(path), header_license=header[1],
+                                    source_package=True, **query_spec(cpio))
+                      result["sources"].append(record)
+                      save()
+                      path.unlink()
+                      print("ALT_SPECIAL_SRPM=VERIFIED " + platform + " " + item["srpm"], flush=True)
+          require(len(result["bases"]) == 2 and len(result["sources"]) == 9, "Полнота")
+          print("ALT_SPECIAL_EVIDENCE=PASS sources=9 bases=2 publication=NOT_AUTHORIZED")
           PY
-      - name: Сохранить только результаты проверки адресов
+      - name: Сохранить только лицензионные свидетельства
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: alt-cache-srpm-evidence
-          path: ${{ runner.temp }}/source-evidence/srpm-availability.json
+          name: alt-cache-special-license-evidence
+          path: ${{ runner.temp }}/source-evidence/special/
           if-no-files-found: error
           retention-days: 7
