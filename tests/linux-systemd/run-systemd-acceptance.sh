@@ -32,6 +32,49 @@ if [[ -n "${ALT_CACHE_NETNS:-}" || -n "${ALT_CACHE_BASE_IMAGE:-}" || -n "${ALT_C
     p10_pull=never
 fi
 
+# Только online CI; зеркала из https://mirmon.altlinux.org/, без передачи RPM.
+choose_alt_mirror() (
+    local platform="$1" origin="http://ftp.altlinux.org/pub/distributions/ALTLinux"
+    local candidate base="$origin" best=0 speed result code size path work
+    printf '%s\n' "$origin" # default; последний вывод — выбранное зеркало
+    [[ "${GITHUB_ACTIONS:-}" == true && ${#cache_args[@]} == 0 ]] || return 0
+    command -v curl >/dev/null || return 0
+    work="$(mktemp -d)" || return 0
+    trap 'rm -rf -- "$work"' EXIT
+    local paths=(x86_64/base/release noarch/base/release
+        x86_64/base/release.classic noarch/base/release.classic)
+    fetch_release() {
+        local status
+        status="$(curl -fsS --connect-timeout 2 --max-time 4 --max-filesize 65536 \
+            -w '%{http_code}' -o "$2" "$1")" && [[ "$status" == 200 ]]
+    }
+    for path in "${paths[@]}"; do
+        fetch_release "$origin/$platform/branch/$path" "$work/${path//\//_}" || return 0
+    done
+    for candidate in "$origin" \
+        http://download.basealt.ru/pub/distributions/ALTLinux \
+        http://mirror.yandex.ru/altlinux; do
+        if [[ "$candidate" != "$origin" ]]; then
+            for path in "${paths[@]}"; do
+                fetch_release "$candidate/$platform/branch/$path" "$work/probe" &&
+                    cmp -s "$work/${path//\//_}" "$work/probe" || continue 2
+            done
+        fi
+        result="$(curl -fsS --connect-timeout 2 --max-time 6 --max-filesize 262144 \
+            --range 0-262143 -w '%{http_code} %{size_download} %{speed_download}' -o /dev/null \
+            "$candidate/$platform/branch/x86_64/base/pkglist.classic.xz")" || continue
+        read -r code size speed <<< "$result"
+        speed="${speed%%.*}"
+        [[ "$code" == 206 && "$size" == 262144 && "$speed" =~ ^[0-9]{1,9}$ ]] || continue
+        echo "ALT_MIRROR_PROBE platform=$platform mirror=$candidate bytes_per_second=$speed" >&2
+        if [[ "$candidate" == "$origin" ]] || ((speed >= 262144 && speed >= 2 * best)); then
+            best="$speed"
+            base="$candidate"
+        fi
+    done
+    printf '%s\n' "$base"
+)
+
 cache_network() {
     if ((${#cache_args[@]})); then
         local target anchor
@@ -74,13 +117,18 @@ test -f "$PACKAGE_DIRECTORY/webassist.service"
 if [[ "$ALT_ACCEPTANCE_SCOPE" != p11 ]]; then
 p10_started=$SECONDS
 echo "ALT_TIMING_BEGIN phase=p10"
-docker run --pull="$p10_pull" "${cache_args[@]}" --rm -i --volume "$PACKAGE_DIRECTORY:/webassistant-package:ro" \
+mirror="$(choose_alt_mirror p10 | tail -n 1)"
+echo "ALT_MIRROR_SELECTED platform=p10 mirror=$mirror"
+docker run --pull="$p10_pull" "${cache_args[@]}" --env "ALT_ACCEPTANCE_MIRROR=$mirror" --rm -i --volume "$PACKAGE_DIRECTORY:/webassistant-package:ro" \
     "$p10_image" bash -s <<'P10'
 set -Eeuo pipefail
 trap 'rc=$?; printf "Ошибка проверки p10: строка %s, команда %s, код %s\n" "$LINENO" "$BASH_COMMAND" "$rc" >&2; exit "$rc"' ERR
 for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
     [[ -f "$source" ]] || continue
     sed -i '\|p10/branch/x86_64-i586[[:space:]]|d' "$source"
+    if [[ "$ALT_ACCEPTANCE_MIRROR" != http://ftp.altlinux.org/pub/distributions/ALTLinux ]]; then
+        sed -i "s|http://ftp.altlinux.org/pub/distributions/ALTLinux|$ALT_ACCEPTANCE_MIRROR|g" "$source"
+    fi
 done
 apt-get update
 apt-get install -y shadow-utils
@@ -238,6 +286,8 @@ fi
 
 p11_started=$SECONDS
 echo "ALT_TIMING_BEGIN phase=p11"
+mirror="$(choose_alt_mirror p11 | tail -n 1)"
+echo "ALT_MIRROR_SELECTED platform=p11 mirror=$mirror"
 build_context="$(mktemp -d)"
 trap 'rm -rf -- "$build_context"; cleanup' EXIT
 cat >"$build_context/Dockerfile" <<EOF
@@ -246,6 +296,9 @@ RUN set -eu; \
     for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do \
         [ -f "\$source" ] || continue; \
         sed -i "\|${ALT_I586_REPOSITORY}[[:space:]]|d" "\$source"; \
+        if [ "$mirror" != http://ftp.altlinux.org/pub/distributions/ALTLinux ]; then \
+            sed -i "s|http://ftp.altlinux.org/pub/distributions/ALTLinux|$mirror|g" "\$source"; \
+        fi; \
     done; \
     apt-get update \
     && apt-get install -y systemd curl iproute2 procps shadow-utils findutils \
