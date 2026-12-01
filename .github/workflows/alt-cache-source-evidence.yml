@@ -1,0 +1,152 @@
+name: ALT cache source evidence
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/alt-cache-source-evidence.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  evidence:
+    if: github.repository == 'netkeep80/WebAssistant' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Получить только существующие свидетельства R2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in p10 p11; do
+            gh run download 46623332116 --repo netkeep80/WebAssistant \
+              --name "alt-cache-producer-evidence-$p-1" --dir "$RUNNER_TEMP/source-evidence/$p"
+          done
+      - name: Проверить точные адреса SRPM
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import quote, urlsplit
+          from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "source-evidence"
+          head = "622f0507c7d612ca5b79b5ba330c4c9c2dc6aa2a"
+          expected = {
+              "p10": ("7986ae39887c4219c104f740074d86480d887dd45aa4c34884275ca85e0f206b", 145, 130, 205),
+              "p11": ("f68fc348354d63bff8b4ce72a029e1a09f27e5b039c36083795791cc18ed919f", 191, 111, 218),
+          }
+
+          def require(condition, message):
+              if not condition:
+                  raise ValueError(message)
+
+          def read(path):
+              return json.loads(path.read_bytes())
+
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          def key(row):
+              return tuple(row[k] or "(none)" for k in ("NAME", "EPOCH", "VERSION", "RELEASE", "ARCH"))
+
+          candidates = []
+          for platform, (digest, n_rpm, n_base, n_src) in expected.items():
+              p = root / platform
+              meta = read(p / "metadata.json")
+              reg = read(p / "rpm-register.json")
+              records = read(p / "manifest.json")["records"]
+              require(sha(p / "manifest.json") == digest == meta["manifest_sha256"] ==
+                      reg["manifest_sha256"], "SHA манифеста")
+              require(reg["source_sha"] == meta["source_sha"] == head and
+                      reg["platform"] == meta["platform"] == platform, "Идентичность")
+              require(reg["base_image_id"] == meta["base_image_id"] and
+                      reg["base_repo_digests"] == meta["base_repo_digests"], "Base identity")
+              require(reg["publication"] == "NOT_AUTHORIZED", "Диагностический статус")
+              rpm = reg["rpm_objects"]
+              base = reg["base_rpms"]
+              actual = {row["BINARY_URL"]: row["SHA256"] for row in rpm}
+              expected_rpm = {url: item["sha256"] for url, item in records.items()
+                              if item["status"] == 200 and urlsplit(url).path.endswith(".rpm")}
+              require(len(rpm) == n_rpm and len(actual) == n_rpm and actual == expected_rpm,
+                      "Соответствие RPM манифесту")
+              require(len(base) == n_base and sorted(map(key, base)) ==
+                      sorted(tuple(line.split("\t")) for line in
+                             (p / "base-rpms.txt").read_text().splitlines()), "NEVRA base")
+              require((p / "base-rpms.txt").read_bytes() == (p / "cache-rpms.txt").read_bytes()
+                      and (p / "record-inventory.txt").read_bytes() ==
+                      (p / "replay-inventory.txt").read_bytes(), "Inventory")
+              unique = {}
+              for row in rpm + base:
+                  srpm = row["SOURCERPM"]
+                  require(isinstance(srpm, str) and
+                          re.fullmatch(r"[A-Za-z0-9._+~^%-]+\.src\.rpm", srpm), "Имя SRPM")
+                  url = ("https://download.basealt.ru/pub/distributions/ALTLinux/"
+                         + platform + "/branch/files/SRPMS/" + quote(srpm, safe="-._~"))
+                  require(url == row["SOURCE_URL_CANDIDATE"] and row["SOURCE_URL"] is None,
+                          "Точный адрес-кандидат")
+                  item = unique.setdefault(srpm, dict(platform=platform, srpm=srpm, url=url,
+                                                     labels=set(), packages=set()))
+                  item["labels"].add(row["LICENSE"])
+                  item["packages"].add(row["NAME"])
+              require(len(unique) == n_src, "Число SRPM")
+              for item in unique.values():
+                  item["labels"] = sorted(item["labels"])
+                  item["packages"] = sorted(item["packages"])
+                  candidates.append(item)
+          require(len(candidates) == 423, "Полнота списка")
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          def probe(item):
+              result = dict(item, status="NOT_VERIFIED", http_status=None,
+                            content_length=None, checked_at=datetime.now(timezone.utc).isoformat())
+              try:
+                  opener = build_opener(ProxyHandler({}), NoRedirect())
+                  with opener.open(Request(item["url"], method="HEAD",
+                                           headers={"Accept-Encoding": "identity"}), timeout=12) as res:
+                      result["http_status"] = res.status
+                      result["content_length"] = res.headers.get("Content-Length")
+                      result["content_type"] = res.headers.get("Content-Type")
+                      result["status"] = "HEAD_200" if res.status == 200 else "OTHER_HTTP"
+              except HTTPError as exc:
+                  result["http_status"] = exc.code
+                  result["status"] = "HTTP_404" if exc.code == 404 else "OTHER_HTTP"
+                  exc.close()
+              except (URLError, TimeoutError, OSError) as exc:
+                  result["status"] = "TRANSPORT_ERROR"
+                  result["error"] = str(exc)[:300]
+              return result
+
+          with ThreadPoolExecutor(max_workers=6) as pool:
+              results = list(pool.map(probe, candidates))
+          summary = dict(Counter(x["status"] for x in results))
+          output = dict(schema=1, producer_run=46623332116, producer_head=head,
+                        publication="NOT_AUTHORIZED", method="HTTPS HEAD only; no source bytes verified",
+                        summary=summary, results=results)
+          (root / "srpm-availability.json").write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n")
+          print("ALT_SRPM_EVIDENCE=" + json.dumps(summary, sort_keys=True))
+          PY
+      - name: Сохранить только результаты проверки адресов
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alt-cache-srpm-evidence
+          path: ${{ runner.temp }}/source-evidence/srpm-availability.json
+          if-no-files-found: error
+          retention-days: 7
