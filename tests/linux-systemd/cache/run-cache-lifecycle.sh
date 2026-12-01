@@ -249,4 +249,7 @@ if [[ -n "${4:-}" ]]; then
     python3 tests/linux-systemd/cache/cache-publication.py verify \
         "$platform" "$source_sha" "$output"
     echo "ALT_CACHE_EXPORT_VERIFIED=PASS platform=$platform"
+    # Диагностический реестр: только метаданные, без публикации RPM.
+    python3 tests/linux-systemd/cache/collect-rpm-register.py \
+        "$snapshot" "$base_id" "$evidence/base-rpms.txt" "$evidence/rpm-register.json"
 fi
