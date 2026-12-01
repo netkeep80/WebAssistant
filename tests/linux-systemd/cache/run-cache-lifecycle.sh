@@ -200,7 +200,9 @@ PY
         # Упаковываем только данные снимка поверх чистого официального образа.
         pack="$(docker create --pull=never --network none "$base_id" /bin/true)"
         docker cp "$snapshot" "$pack:/wa-ci-snapshot"
-        changes=(--change 'LABEL org.opencontainers.image.source=https://github.com/netkeep80/WebAssistant')
+        printf '%s  %s\n' 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986 /usr/share/common-licenses/GPL-3 | sha256sum -c -
+        docker cp /usr/share/common-licenses/GPL-3 "$pack:/WEBASSISTANT-ALT-CACHE-GPL-3.0.txt"
+        changes=(--change 'LABEL org.opencontainers.image.source=https://github.com/netkeep80/WebAssistant' --change 'LABEL org.opencontainers.image.licenses=GPL-3.0-only')
         if [[ -n "${ALT_CACHE_SOURCE_PIN:-}" ]]; then
             [[ "$ALT_CACHE_SOURCE_PIN" =~ ^sha256:[0-9a-f]{64}$ ]]
             [[ "${ALT_CACHE_SOURCE_REVIEW_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]
@@ -232,6 +234,9 @@ PY
         cmp "$evidence/base-rpms.txt" "$evidence/cache-rpms.txt"
         pack="$(docker create --pull=never --network none "$cache_id" /bin/true)"
         docker cp "$pack:/wa-ci-snapshot/." "$replay/"
+        docker cp "$pack:/WEBASSISTANT-ALT-CACHE-GPL-3.0.txt" "$work/GPL-3.0.txt"
+        cmp /usr/share/common-licenses/GPL-3 "$work/GPL-3.0.txt"
+        [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$cache_id")" == GPL-3.0-only ]]
         docker rm "$pack" >/dev/null
         pack=""
         cmp "$snapshot/manifest.json" "$replay/manifest.json"

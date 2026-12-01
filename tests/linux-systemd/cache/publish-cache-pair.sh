@@ -49,10 +49,13 @@ for platform in p10 p11; do
     [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == https://github.com/netkeep80/WebAssistant ]]
     [[ "$(docker image inspect -f '{{index .Config.Labels "org.webassistant.alt.sources"}}' "$image")" == "$source_ref" ]]
     [[ "$(docker image inspect -f '{{index .Config.Labels "org.webassistant.alt.sources.index"}}' "$image")" == "$ALT_CACHE_SOURCE_REVIEW_SHA256" ]]
+    [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.licenses"}}' "$image")" == GPL-3.0-only ]]
     # Не выполнять команды внутри образа в задании с правом публикации.
     container="$(docker create --pull=never --network none "$image" /never-execute)"
     docker cp "$container:/wa-ci-snapshot/metadata.json" "$work/$platform-metadata.json"
     docker cp "$container:/wa-ci-snapshot/manifest.json" "$work/$platform-manifest.json"
+    docker cp "$container:/WEBASSISTANT-ALT-CACHE-GPL-3.0.txt" "$work/$platform-GPL-3.0.txt"
+    cmp "$work/sources/GPL-3.0.txt" "$work/$platform-GPL-3.0.txt"
     docker rm "$container" >/dev/null
     container=""
     cmp "$dir/metadata.json" "$work/$platform-metadata.json"

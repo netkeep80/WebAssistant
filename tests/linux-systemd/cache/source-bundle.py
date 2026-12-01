@@ -18,8 +18,13 @@ HEX = re.compile(r"[0-9a-f]{64}")
 SRPM = re.compile(r"[A-Za-z0-9._+~^%-]+\.src\.rpm")
 FIELDS = ("NAME", "EPOCH", "VERSION", "RELEASE", "ARCH", "LICENSE", "SOURCERPM")
 NOTICES = ("license.all.html", "license.ru.html")
+GPL = Path("/usr/share/common-licenses/GPL-3")
+GPL_SHA256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 LIMIT = 512 * 1024 * 1024
 README = """Соответствующие исходные RPM официальных платформ ALT p10/p11.
+Производные образы ALT p10/p11 распространяются как композиция под GNU GPLv3
+(GPL-3.0-only; полный текст в GPL-3.0.txt и в самих образах). Лицензии отдельных
+компонентов сохраняются; исходный код WebAssistant остаётся под Unlicense.
 index.json связывает бинарные RPM и базовые образы с исходниками и SHA-256.
 Исходные архивы сохранены без изменений; лицензии и уведомления внутри них
 и внутри исходных бинарных пакетов сохраняются. EULA базовых образов прилагаются.
@@ -111,7 +116,7 @@ def composition(reg, meta, manifest):
 def required_files(index):
     require(set(index) == {"schema", "platforms", "files"} and index["schema"] == 1 and
             set(index["platforms"]) == set(PLATFORMS), "Схема комплекта")
-    result = {"README.txt": None}
+    result = {"README.txt": None, "GPL-3.0.txt": None}
     for platform, item in index["platforms"].items():
         require(set(item) == {"base_image_id", "base_repo_digests", "rpm_objects", "base_rpms",
                               "index_urls"}, "Схема платформы")
@@ -129,6 +134,7 @@ def required_files(index):
                 ((url is None and entry["source_license"] is None) or
                  (url is not None and isinstance(entry["source_license"], str)
                   and bool(entry["source_license"]))), "Запись файла")
+    require(index["files"]["GPL-3.0.txt"]["sha256"] == GPL_SHA256, "Точный текст GPLv3")
     return result
 
 
@@ -220,6 +226,8 @@ def review(evidence, bundle, output):
     index = dict(schema=1, platforms={}, files={})
     (bundle / "README.txt").write_text(README, encoding="utf-8")
     index["files"]["README.txt"] = entry(bundle / "README.txt")
+    shutil.copyfile(GPL, bundle / "GPL-3.0.txt")
+    index["files"]["GPL-3.0.txt"] = entry(bundle / "GPL-3.0.txt")
     for platform in PLATFORMS:
         d = evidence / platform
         meta, manifest, reg = (read(d / name) for name in

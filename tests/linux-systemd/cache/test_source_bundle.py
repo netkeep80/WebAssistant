@@ -19,6 +19,7 @@ class SourceTests(unittest.TestCase):
         self.export = self.root / "export"
         self.export.mkdir()
         self.put("README.txt", b"notice")
+        self.put("GPL-3.0.txt", s.GPL.read_bytes())
         for platform in s.PLATFORMS:
             url = f"http://ftp.altlinux.org/pub/distributions/ALTLinux/{platform}/branch/noarch/RPMS.classic/x-1-alt1.noarch.rpm"
             index_url = f"http://ftp.altlinux.org/pub/distributions/ALTLinux/{platform}/branch/noarch/base/release"
@@ -57,6 +58,12 @@ class SourceTests(unittest.TestCase):
     def verify(self):
         idx = s.verify_bundle(self.bundle, self.approved)
         s.match_export(idx, self.export)
+
+    def test_reject_substituted_gpl_even_with_new_approved_index(self):
+        self.put("GPL-3.0.txt", b"not GPLv3")
+        s.write(self.bundle / "index.json", self.index)
+        with self.assertRaises(ValueError):
+            s.verify_bundle(self.bundle, s.sha(self.bundle / "index.json"))
 
     def test_exact_and_index_content_refresh(self):
         self.verify()
