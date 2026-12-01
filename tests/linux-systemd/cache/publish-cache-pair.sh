@@ -12,6 +12,9 @@ assert_current_main() {
     [[ "$tip" == "$GITHUB_SHA"$'\t'refs/heads/main ]]
 }
 assert_current_main
+[[ "${ALT_CACHE_SOURCE_PIN:-}" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "${ALT_CACHE_SOURCE_REVIEW_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]
+source_ref="ghcr.io/netkeep80/webassistant-alt-cache-sources@$ALT_CACHE_SOURCE_PIN"
 root="$(realpath "${1:?Каталог экспортов}")"
 script=tests/linux-systemd/cache/cache-publication.py
 prefix=ghcr.io/netkeep80/webassistant-alt-cache-
@@ -27,6 +30,15 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
+# До login и до любого push: анонимное чтение полного одобренного комплекта.
+docker pull "$source_ref"
+container="$(docker create --pull=never --network none "$source_ref" /never-execute)"
+mkdir "$work/sources"
+docker cp "$container:/sources/." "$work/sources/"
+docker rm "$container" >/dev/null
+container=""
+python3 tests/linux-systemd/cache/source-bundle.py verify "$work/sources" \
+    "$ALT_CACHE_SOURCE_REVIEW_SHA256" "$root/p10" "$root/p11"
 for platform in p10 p11; do
     dir="$root/$platform"
     python3 "$script" verify "$platform" "$GITHUB_SHA" "$dir"
@@ -35,6 +47,8 @@ for platform in p10 p11; do
     [[ "$(docker image inspect -f '{{.Id}}' "$image")" == "$image" ]]
     [[ "$(docker image inspect -f '{{.Architecture}}' "$image")" == amd64 ]]
     [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == https://github.com/netkeep80/WebAssistant ]]
+    [[ "$(docker image inspect -f '{{index .Config.Labels "org.webassistant.alt.sources"}}' "$image")" == "$source_ref" ]]
+    [[ "$(docker image inspect -f '{{index .Config.Labels "org.webassistant.alt.sources.index"}}' "$image")" == "$ALT_CACHE_SOURCE_REVIEW_SHA256" ]]
     # Не выполнять команды внутри образа в задании с правом публикации.
     container="$(docker create --pull=never --network none "$image" /never-execute)"
     docker cp "$container:/wa-ci-snapshot/metadata.json" "$work/$platform-metadata.json"
@@ -44,6 +58,7 @@ for platform in p10 p11; do
     cmp "$dir/metadata.json" "$work/$platform-metadata.json"
     cmp "$dir/manifest.json" "$work/$platform-manifest.json"
 done
+assert_current_main
 printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 unset GHCR_TOKEN
 push_digest() {
@@ -67,10 +82,15 @@ python3 "$script" pair "$GITHUB_SHA" "$root/p10" "$root/p11" \
     "${digests[p10]}" "${digests[p11]}" "$work/pair.json"
 mkdir "$work/pair"
 cp "$work/pair.json" "$work/pair/pair.json"
+jq -n --arg ref "$source_ref" --arg sha "$ALT_CACHE_SOURCE_REVIEW_SHA256" \
+    --slurpfile pair "$work/pair.json" \
+    '{schema:1,source_ref:$ref,index_sha256:$sha,platforms:$pair[0].platforms}' \
+    > "$work/pair/source-reference.json"
 cat > "$work/pair/Dockerfile" <<'DOCKERFILE'
 FROM scratch
 LABEL org.opencontainers.image.source="https://github.com/netkeep80/WebAssistant"
 COPY pair.json /pair.json
+COPY source-reference.json /source-reference.json
 DOCKERFILE
 pair_ref="${prefix}pair"
 docker build --network none --tag "$pair_ref:$generation" "$work/pair"
@@ -78,6 +98,8 @@ pair_digest="$(push_digest "$pair_ref:$generation" "$work/pair-push.log")"
 docker pull "$pair_ref@$pair_digest"
 container="$(docker create --pull=never --network none "$pair_ref@$pair_digest" /never-execute)"
 docker cp "$container:/pair.json" "$work/remote-pair.json"
+docker cp "$container:/source-reference.json" "$work/remote-source-reference.json"
+cmp "$work/pair/source-reference.json" "$work/remote-source-reference.json"
 docker rm "$container" >/dev/null
 container=""
 cmp "$work/pair.json" "$work/remote-pair.json"

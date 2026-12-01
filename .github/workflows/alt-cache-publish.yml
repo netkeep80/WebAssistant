@@ -7,6 +7,20 @@ on:
       - 'tests/linux-systemd/cache/**'
       - '.github/workflows/alt-cache-publish.yml'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Режим подготовки или публикации
+        type: choice
+        options: [publish, review-sources, publish-sources]
+        default: publish
+      evidence_run:
+        description: ID запуска Producer (review-sources) или source review (publish-sources)
+        type: string
+        required: false
+      evidence_attempt:
+        description: Номер попытки исходного запуска
+        type: string
+        default: '1'
   schedule:
     - cron: '17 3 * * *'
 
@@ -20,7 +34,7 @@ concurrency:
 jobs:
   build-linux-installer:
     name: Build Linux installer artifact once
-    if: github.repository == 'netkeep80/WebAssistant' && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true'))
+    if: github.repository == 'netkeep80/WebAssistant' && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')) && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true' && vars.ALT_CACHE_SOURCE_PIN != '' && vars.ALT_CACHE_SOURCE_REVIEW_SHA256 != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -126,11 +140,35 @@ jobs:
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
+          ALT_CACHE_COLLECT_REGISTER: 'true'
+          ALT_CACHE_SOURCE_PIN: ${{ github.event_name != 'pull_request' && vars.ALT_CACHE_SOURCE_PIN || '' }}
+          ALT_CACHE_SOURCE_REVIEW_SHA256: ${{ github.event_name != 'pull_request' && vars.ALT_CACHE_SOURCE_REVIEW_SHA256 || '' }}
         run: |
           set -euo pipefail
           artifact="$(find "$RUNNER_TEMP/webassistant-linux-artifacts" -maxdepth 1 -type f -name 'WebAssistant-linux-x64-*.zip' -print -quit)"
           [[ -n "$artifact" ]]
           bash tests/linux-systemd/cache/run-cache-lifecycle.sh "$PLATFORM" "$artifact" "$RUNNER_TEMP/alt-cache-evidence" "$RUNNER_TEMP/alt-cache-export"
+      - name: Проверить исходники до передачи бинарного снимка
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          ALT_CACHE_SOURCE_PIN: ${{ vars.ALT_CACHE_SOURCE_PIN }}
+          ALT_CACHE_SOURCE_REVIEW_SHA256: ${{ vars.ALT_CACHE_SOURCE_REVIEW_SHA256 }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$ALT_CACHE_SOURCE_PIN" =~ ^sha256:[0-9a-f]{64}$ ]]
+          work="$(mktemp -d)"
+          export DOCKER_CONFIG="$work/docker-config"
+          mkdir "$DOCKER_CONFIG" "$work/sources"
+          id=""
+          trap '[[ -z "$id" ]] || docker rm -f "$id" >/dev/null 2>&1; rm -rf "$work"' EXIT
+          ref="ghcr.io/netkeep80/webassistant-alt-cache-sources@$ALT_CACHE_SOURCE_PIN"
+          docker pull "$ref"
+          id="$(docker create --pull=never --network none "$ref" /never-execute)"
+          docker cp "$id:/sources/." "$work/sources/"
+          python3 tests/linux-systemd/cache/source-bundle.py verify "$work/sources" \
+            "$ALT_CACHE_SOURCE_REVIEW_SHA256" "$RUNNER_TEMP/alt-cache-export" \
+            --register "$RUNNER_TEMP/alt-cache-evidence/rpm-register.json"
       - name: Малые свидетельства
         if: always()
         uses: actions/upload-artifact@v4
@@ -140,7 +178,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Временная передача проверенного образа
-        if: github.repository == 'netkeep80/WebAssistant' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true'
+        if: github.repository == 'netkeep80/WebAssistant' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')) && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true' && vars.ALT_CACHE_SOURCE_PIN != '' && vars.ALT_CACHE_SOURCE_REVIEW_SHA256 != ''
         uses: actions/upload-artifact@v4
         with:
           name: alt-cache-export-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -148,8 +186,42 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  source-review:
+    needs: prepare
+    if: always() && github.repository == 'netkeep80/WebAssistant' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.prepare.result == 'success') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'review-sources'))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Получить реестры без повторного lifecycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event_name == 'pull_request' && github.run_id || inputs.evidence_run }}
+          ATTEMPT: ${{ github.event_name == 'pull_request' && github.run_attempt || inputs.evidence_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          for p in p10 p11; do
+            gh run download "$RUN_ID" --repo netkeep80/WebAssistant \
+              --name "alt-cache-producer-evidence-$p-$ATTEMPT" --dir "$RUNNER_TEMP/source-input/$p"
+          done
+      - name: Подготовить точные SRPM и индекс для отдельной проверки
+        run: python3 tests/linux-systemd/cache/source-bundle.py review "$RUNNER_TEMP/source-input" "$RUNNER_TEMP/source-bundle" "$RUNNER_TEMP/source-review"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alt-cache-source-review-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-review/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    if: github.repository == 'netkeep80/WebAssistant' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true' && needs.prepare.result == 'success'
+    if: github.repository == 'netkeep80/WebAssistant' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')) && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true' && vars.ALT_CACHE_SOURCE_PIN != '' && vars.ALT_CACHE_SOURCE_REVIEW_SHA256 != '' && needs.prepare.result == 'success'
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -174,4 +246,62 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ALT_CACHE_PUBLICATION_APPROVED: ${{ vars.ALT_CACHE_PUBLICATION_APPROVED }}
+          ALT_CACHE_SOURCE_PIN: ${{ vars.ALT_CACHE_SOURCE_PIN }}
+          ALT_CACHE_SOURCE_REVIEW_SHA256: ${{ vars.ALT_CACHE_SOURCE_REVIEW_SHA256 }}
         run: bash tests/linux-systemd/cache/publish-cache-pair.sh "$RUNNER_TEMP/alt-cache-pair"
+
+  publish-sources:
+    if: github.repository == 'netkeep80/WebAssistant' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.mode == 'publish-sources' && vars.ALT_CACHE_PUBLICATION_APPROVED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Получить утверждённый индекс (без бинарного снимка)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.evidence_run }}
+          ATTEMPT: ${{ inputs.evidence_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          gh run download "$RUN_ID" --repo netkeep80/WebAssistant \
+            --name "alt-cache-source-review-$ATTEMPT" --dir "$RUNNER_TEMP/source-review"
+      - name: Восстановить и опубликовать только утверждённый комплект
+        shell: bash
+        env:
+          APPROVED: ${{ vars.ALT_CACHE_SOURCE_REVIEW_SHA256 }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$APPROVED" =~ ^[0-9a-f]{64}$ ]]
+          # В недоверенных файлах не исполняются команды; проверяем SHA до скачивания.
+          work="$(mktemp -d)"
+          export DOCKER_CONFIG="$work/docker-config"
+          mkdir "$DOCKER_CONFIG"
+          id=""
+          trap '[[ -z "$id" ]] || docker rm -f "$id" >/dev/null 2>&1; docker logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          python3 tests/linux-systemd/cache/source-bundle.py hydrate "$RUNNER_TEMP/source-review" "$work/bundle" "$APPROVED"
+          printf 'FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/netkeep80/WebAssistant"\nCOPY bundle/ /sources/\n' > "$work/Dockerfile"
+          ref="ghcr.io/netkeep80/webassistant-alt-cache-sources"
+          tag="$ref:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --network none -t "$tag" "$work"
+          [[ "$(git ls-remote --exit-code https://github.com/netkeep80/WebAssistant.git refs/heads/main)" == "$GITHUB_SHA"$'\t'refs/heads/main ]]
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          docker push "$tag" | tee "$work/push.log"
+          digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+.*$/\1/p' "$work/push.log")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull "$ref@$digest"
+          id="$(docker create --pull=never --network none "$ref@$digest" /never-execute)"
+          mkdir "$work/pulled"
+          docker cp "$id:/sources/." "$work/pulled/"
+          python3 tests/linux-systemd/cache/source-bundle.py verify "$work/pulled" "$APPROVED"
+          printf 'ALT_CACHE_SOURCE_BUNDLE=PASS ref=%s@%s index=%s\n' "$ref" "$digest" "$APPROVED"

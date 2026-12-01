@@ -200,7 +200,15 @@ PY
         # Упаковываем только данные снимка поверх чистого официального образа.
         pack="$(docker create --pull=never --network none "$base_id" /bin/true)"
         docker cp "$snapshot" "$pack:/wa-ci-snapshot"
-        docker commit --change 'LABEL org.opencontainers.image.source=https://github.com/netkeep80/WebAssistant' "$pack" "$tag" >/dev/null
+        changes=(--change 'LABEL org.opencontainers.image.source=https://github.com/netkeep80/WebAssistant')
+        if [[ -n "${ALT_CACHE_SOURCE_PIN:-}" ]]; then
+            [[ "$ALT_CACHE_SOURCE_PIN" =~ ^sha256:[0-9a-f]{64}$ ]]
+            [[ "${ALT_CACHE_SOURCE_REVIEW_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]
+            changes+=(--change "LABEL org.opencontainers.image.url=https://github.com/netkeep80/WebAssistant/blob/main/docs/ci-performance.md")
+            changes+=(--change "LABEL org.webassistant.alt.sources=ghcr.io/netkeep80/webassistant-alt-cache-sources@$ALT_CACHE_SOURCE_PIN")
+            changes+=(--change "LABEL org.webassistant.alt.sources.index=$ALT_CACHE_SOURCE_REVIEW_SHA256")
+        fi
+        docker commit "${changes[@]}" "$pack" "$tag" >/dev/null
         docker rm "$pack" >/dev/null
         pack=""
         cache_id="$(docker image inspect -f '{{.Id}}' "$tag")"
@@ -249,4 +257,8 @@ if [[ -n "${4:-}" ]]; then
     python3 tests/linux-systemd/cache/cache-publication.py verify \
         "$platform" "$source_sha" "$output"
     echo "ALT_CACHE_EXPORT_VERIFIED=PASS platform=$platform"
+    if [[ "${ALT_CACHE_COLLECT_REGISTER:-}" == true ]]; then
+        python3 tests/linux-systemd/cache/collect-rpm-register.py \
+            "$snapshot" "$base_id" "$evidence/base-rpms.txt" "$evidence/rpm-register.json"
+    fi
 fi
