@@ -137,19 +137,55 @@ jobs:
           name: webassistant-linux-installer-${{ inputs.source_ref || github.sha }}
           path: ${{ runner.temp }}/webassistant-linux-artifacts
 
+      - name: Resolve official ALT base and cache key
+        id: alt-key
+        if: vars.ALT_CACHE_FORCE_ONLINE != 'true'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          ref="registry.altlinux.org/$PLATFORM/alt:latest"
+          docker pull "$ref"
+          id="$(docker image inspect -f '{{.Id}}' "$ref")"
+          [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "base=$id" >> "$GITHUB_OUTPUT"
+          echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ALT dependency snapshot
+        id: alt-restore
+        if: vars.ALT_CACHE_FORCE_ONLINE != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/alt-actions-cache
+          key: alt-data-v1-${{ matrix.platform }}-${{ steps.alt-key.outputs.base }}-${{ steps.alt-key.outputs.day }}-${{ hashFiles('tests/linux-systemd/cache/*.py', 'tests/linux-systemd/cache/run-cache-lifecycle.sh', 'tests/linux-systemd/run-*-acceptance.sh', 'webassist/install/linux/**', 'webassist/build/linux/package.sh') }}
+
       - name: Verify and exercise exact artifact in ALT ${{ matrix.platform }}
         shell: bash
         env:
           ALT_IMAGE: registry.altlinux.org/p11/alt:latest
           ALT_ACCEPTANCE_SCOPE: ${{ matrix.platform }}
+          ALT_CACHE_FORCE_ONLINE: ${{ vars.ALT_CACHE_FORCE_ONLINE }}
+          ALT_ACTIONS_CACHE_HIT: ${{ steps.alt-restore.outputs.cache-hit == 'true' }}
+          ALT_ACTIONS_BASE_ID: ${{ steps.alt-key.outputs.base }}
         run: |
           set -euo pipefail
           artifact="$(find "$RUNNER_TEMP/webassistant-linux-artifacts" -maxdepth 1 -type f -name 'WebAssistant-linux-x64-*.zip' -print -quit)"
           [[ -n "$artifact" ]] || { echo "Linux ZIP artifact not found" >&2; exit 1; }
-          bash tests/linux-systemd/run-installer-acceptance.sh \
-            "$artifact" \
-            "${artifact}.sha256" \
-            "${artifact}.provenance.json"
+          if [[ "$ALT_CACHE_FORCE_ONLINE" == true ]]; then
+            bash tests/linux-systemd/run-installer-acceptance.sh "$artifact" "${artifact}.sha256" "${artifact}.provenance.json"
+          else
+            export ALT_ACTIONS_CACHE_DIR="$RUNNER_TEMP/alt-actions-cache"
+            if [[ "$ALT_ACTIONS_CACHE_HIT" != true ]]; then rm -rf -- "$ALT_ACTIONS_CACHE_DIR"; fi
+            bash tests/linux-systemd/cache/run-cache-lifecycle.sh "$ALT_ACCEPTANCE_SCOPE" "$artifact" "$RUNNER_TEMP/alt-actions-evidence"
+          fi
+
+      - name: Save tested ALT dependency snapshot
+        if: success() && vars.ALT_CACHE_FORCE_ONLINE != 'true' && steps.alt-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/alt-actions-cache
+          key: ${{ steps.alt-restore.outputs.cache-primary-key }}
 
       - name: Emergency cleanup
         if: always()
