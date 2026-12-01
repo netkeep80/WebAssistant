@@ -71,3 +71,22 @@ class RegisterTests(unittest.TestCase):
         (self.root / "objects" / ("0" * 64)).write_bytes(b"extra")
         with self.assertRaises(ValueError):
             self.collect()
+
+    def test_readable_view_preserves_private_original(self):
+        self.path.chmod(0o600)
+        (self.root / "objects").chmod(0o700)
+        with register.readable_rpm_view(self.root / "objects", [self.digest]) as view:
+            copy = view / (self.digest + ".rpm")
+            self.assertEqual(view.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o444)
+            self.assertEqual(copy.read_bytes(), self.data)
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual((self.root / "objects").stat().st_mode & 0o777, 0o700)
+            self.assertNotEqual(copy.stat().st_ino, self.path.stat().st_ino)
+        self.assertFalse(view.exists())
+
+    def test_readable_view_rejects_tampered_copy_source(self):
+        self.path.write_bytes(b"tamper!")
+        with self.assertRaises(ValueError):
+            with register.readable_rpm_view(self.root / "objects", [self.digest]):
+                self.fail("Повреждённая копия допущена")

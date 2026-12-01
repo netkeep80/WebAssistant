@@ -5,6 +5,9 @@ import hashlib
 import json
 import re
 import subprocess
+import shutil
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
@@ -96,6 +99,24 @@ def collect(root, image_id, inventory, rpm_query, base_query):
                 other_objects=other, publication="NOT_AUTHORIZED")
 
 
+@contextmanager
+def readable_rpm_view(objects, digests):
+    """Отдельная копия для чтения без DAC capabilities; оригинал неизменен."""
+    with tempfile.TemporaryDirectory(prefix="wa-rpm-query-") as private:
+        view = Path(private) / "objects"
+        view.mkdir(mode=0o755)
+        view.chmod(0o755)
+        for digest in set(digests):
+            require(re.fullmatch(r"[0-9a-f]{64}", digest), "SHA объекта")
+            source = objects / digest
+            require(regular(source), "Тип RPM")
+            target = view / (digest + ".rpm")
+            shutil.copyfile(source, target)
+            require(sha(target) == digest, "SHA копии RPM")
+            target.chmod(0o444)
+        yield view
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
@@ -112,8 +133,10 @@ def main():
     common = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only",
               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "rpm"]
     def rpm_query(digests):
-        return run(*common, "--mount", f"type=bind,source={root / 'objects'},target=/objects,readonly",
-                   actual, "-qp", "--qf", QF, *("/objects/" + digest for digest in digests))
+        with readable_rpm_view(root / "objects", digests) as view:
+            return run(*common, "--mount", f"type=bind,source={view},target=/objects,readonly",
+                       actual, "-qp", "--qf", QF,
+                       *("/objects/" + digest + ".rpm" for digest in digests))
     def base_query():
         return run(*common, actual, "-qa", "--qf", QF)
     result = collect(root, actual, args.inventory.read_text(), rpm_query, base_query)
