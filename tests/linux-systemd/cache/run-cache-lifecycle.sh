@@ -48,6 +48,7 @@ wait_ready() {
 # Пятый/шестой аргументы — только проверенные потребителем image ID и снимок.
 replay_only=false
 modes=(record replay)
+actions_dir="${ALT_ACTIONS_CACHE_DIR:-}"
 if [[ -n "${5:-}" || -n "${6:-}" ]]; then
     [[ -z "${4:-}" && "${5:-}" =~ ^sha256:[0-9a-f]{64}$ && -d "${6:-}" ]]
     replay_only=true
@@ -57,11 +58,46 @@ if [[ -n "${5:-}" || -n "${6:-}" ]]; then
     cp -a "$6/." "$replay/"
 else
 base_ref="registry.altlinux.org/$platform/alt:latest"
-docker pull "$base_ref"
+if [[ -z "$actions_dir" ]]; then docker pull "$base_ref"; fi
 base_id="$(docker image inspect -f '{{.Id}}' "$base_ref")"
 docker image inspect -f '{{json .RepoDigests}}' "$base_ref" > "$evidence/base-repo-digests.json"
 docker image inspect -f '{{.Architecture}}' "$base_id" | grep -x amd64
 printf '%s\n' "$base_id" > "$evidence/base-image-id.txt"
+fi
+if [[ -n "$actions_dir" ]]; then
+    [[ -z "${4:-}${5:-}${6:-}" && "$base_id" == "$ALT_ACTIONS_BASE_ID" ]]
+    [[ "${ALT_ACTIONS_CACHE_HIT:-}" == true || "${ALT_ACTIONS_CACHE_HIT:-}" == false ]]
+    if [[ "$ALT_ACTIONS_CACHE_HIT" == true ]]; then
+        python3 - "$actions_dir" "$platform" "$base_id" "$evidence/base-repo-digests.json" <<'PY'
+import runpy, sys, time
+from pathlib import Path
+sys.path.insert(0, "tests/linux-systemd/cache")
+c = runpy.run_path("tests/linux-systemd/cache/consume-cache.py")
+root, platform, base, digests = sys.argv[1:]
+root = Path(root)
+c["require"](root.is_dir() and not root.is_symlink(), "Корень Actions cache")
+meta = c["read"](root / "metadata.json")
+pub = c["pub"]
+c["require"](c["SHA"].fullmatch(meta["source_sha"]), "Source SHA")
+pub.check_metadata(meta, platform, meta["source_sha"], int(time.time()))
+c["require"](meta["base_image_id"] == base and
+             meta["base_repo_digests"] == pub.read(digests), "Изменён официальный base")
+entry = {k: meta[k] for k in ("base_image_id", "base_repo_digests", "captured_at",
+                              "manifest_sha256", "recipe")}
+entry["metadata_sha256"] = pub.sha(root / "metadata.json")
+c["validate_snapshot"](root, platform, {"source_sha": meta["source_sha"],
+                                        "platforms": {platform: entry}})
+print("ALT_ACTIONS_CACHE_VERIFIED=PASS")
+PY
+        cp -a "$actions_dir/." "$replay/"
+        cache_id="$base_id"
+        replay_only=true
+        modes=(replay)
+    else
+        [[ ! -e "$actions_dir" && ! -L "$actions_dir" ]]
+        modes=(record)
+        echo "ALT_ACTIONS_CACHE_MISS"
+    fi
 fi
 source_sha="$(git rev-parse HEAD)"
 python3 - "$artifact.provenance.json" "$source_sha" <<'PY'
@@ -197,6 +233,11 @@ metadata = dict(schema=1, platform=platform, architecture="amd64", base_image_id
 print(f"ALT_CACHE_LIFECYCLE_CAPTURED objects={len(records)} bytes={sum(e['size'] for e in records.values())}")
 PY
         cp "$snapshot/metadata.json" "$evidence/metadata.json"
+        if [[ -n "$actions_dir" ]]; then
+            cp -a "$snapshot" "$actions_dir"
+            echo "ALT_ACTIONS_CACHE_RECORD=PASS platform=$platform"
+            exit 0
+        fi
         # Упаковываем только данные снимка поверх чистого официального образа.
         pack="$(docker create --pull=never --network none "$base_id" /bin/true)"
         docker cp "$snapshot" "$pack:/wa-ci-snapshot"

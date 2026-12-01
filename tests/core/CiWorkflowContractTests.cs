@@ -94,7 +94,20 @@ public sealed class CiWorkflowContractTests
         Assert.Contains("tests/linux-systemd/run-installer-acceptance.sh", acceptance, StringComparison.Ordinal);
         Assert.Contains("timeout-minutes: 60", acceptance, StringComparison.Ordinal);
         Assert.Contains("tests/windows-service/run-installer-acceptance.ps1", acceptance, StringComparison.Ordinal);
-        Assert.DoesNotContain("build/linux/package.sh", acceptance, StringComparison.Ordinal);
+        // Hashing the producer recipe is not executing it. Exempt only the exact
+        // cache-key expression; keep the ban everywhere else in the consumer.
+        const string recipeHash = "hashFiles('tests/linux-systemd/cache/*.py', 'tests/linux-systemd/cache/run-cache-lifecycle.sh', 'tests/linux-systemd/run-*-acceptance.sh', 'webassist/install/linux/**', 'webassist/build/linux/package.sh')";
+        Assert.Contains(recipeHash, acceptance, StringComparison.Ordinal);
+        Assert.DoesNotContain("build/linux/package.sh", acceptance.Replace(recipeHash, "", StringComparison.Ordinal), StringComparison.Ordinal);
+        var systemd = ReadRequired(Path.Combine(workflows, "linux-systemd.yml"));
+        foreach (var workflow in new[] { acceptance, systemd })
+        {
+            Assert.Contains(recipeHash, workflow, StringComparison.Ordinal);
+            Assert.Contains("actions/cache/restore@v4", workflow, StringComparison.Ordinal);
+            Assert.Contains("actions/cache/save@v4", workflow, StringComparison.Ordinal);
+            Assert.Contains("if: success() && vars.ALT_CACHE_FORCE_ONLINE != 'true' && steps.alt-restore.outputs.cache-hit != 'true'", workflow, StringComparison.Ordinal);
+            Assert.DoesNotContain("restore-keys:", workflow, StringComparison.Ordinal);
+        }
         Assert.DoesNotContain("build/windows/package.bat", acceptance, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet publish", acceptance, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("actions/setup-dotnet", acceptance, StringComparison.OrdinalIgnoreCase);
