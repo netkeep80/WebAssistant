@@ -52,6 +52,7 @@
     "tests/linux-systemd/run-systemd-acceptance.sh",
     "tests/linux-systemd/run-installer-acceptance.sh",
     "tests/core/HttpScanContractTests.cs",
+    "tests/core/ScannerFailureTests.cs",
     "tests/core/PlatformEndToEndTests.cs",
     "tests/core/ScanAdapterContractTests.cs",
     "tests/core/ScannerIdentityTests.cs",
@@ -328,9 +329,27 @@
       ]
     },
     {
+      "id": "WA-C-SCANNER-FAILURE-001",
+      "kind": "negative",
+      "assertion": "Стабильный безопасный problem response сохраняет HTTP-статус, различает известные/unknown исходы и стадии, фактическую попытку; operationId связывает HTTP и суточный журнал. Запрещены необоснованный fallback и раскрытие текста исключений.",
+      "requirements": [
+        "WA-SCAN-009",
+        "WA-SCAN-002",
+        "WA-DIAG-001",
+        "WA-LOG-001"
+      ],
+      "evidence": [
+        "tests/core/HttpScanContractTests.cs",
+        "tests/core/DiagnosticsContractTests.cs",
+        "tests/core/RequestLoggingMiddlewareTests.cs",
+        "tests/core/ScannerFailureTests.cs",
+        "webassist/docs/api.md"
+      ]
+    },
+    {
       "id": "WA-C-SCANNER-AUTO-001",
       "kind": "positive",
-      "assertion": "WebAssistant-owned auto policy для dual-source выбирает feeder при PRESENT, flatbed при ABSENT и сначала feeder при UNKNOWN. Если Auto выбрал feeder и flatbed доступен, DeviceFeederEmptyException вызывает ровно одну повторную попытку Glass. Для SANE feeder acquisition NAPS2 DeviceFeederEmptyException и завершение без единой страницы нормализуются в product-owned ScannerFeederEmptyException; только при source=auto этот outcome вызывает один Glass fallback. Для SANE endpoint с UNKNOWN сохраняется также fallback при DeviceOfflineException как совместимость с SANE INVAL. Explicit source не имеет fallback. Auto с capabilityState=unavailable не угадывает source, не запускает acquisition и получает 503; unsupported source/duplex отклоняется до acquisition только когда это доказано достоверным capability snapshot.",
+      "assertion": "WebAssistant-owned auto policy для dual-source выбирает feeder при PRESENT, flatbed при ABSENT и сначала feeder при UNKNOWN. Если Auto выбрал feeder и flatbed доступен, DeviceFeederEmptyException вызывает ровно одну повторную попытку Glass. Для SANE feeder acquisition NAPS2 DeviceFeederEmptyException и завершение без единой страницы нормализуются в product-owned ScannerFeederEmptyException; только при source=auto этот outcome вызывает один Glass fallback. Для SANE endpoint с UNKNOWN сохраняется также fallback при DeviceOfflineException как совместимость с SANE INVAL. Explicit source не имеет fallback. Auto с capabilityState=unavailable не угадывает source, не запускает acquisition и получает 503; unsupported source/duplex отклоняется до acquisition только когда это доказано достоверным capability snapshot. При известной стадии повтор допустим только на границе acquisition с нулём страниц; communication, частичное получение и сбой PDF не переключают источник.",
       "requirements": [
         "WA-SCAN-002",
         "WA-SCAN-008"

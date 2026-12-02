@@ -1,12 +1,18 @@
-using NAPS2.Scan.Exceptions;
+using System.Diagnostics;
+using WebAssistant.Logging;
 using WebAssistant.Scanning;
 
 #pragma warning disable CA2252
 
 namespace WebAssistant.Http;
 
-internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
+internal sealed class ScanCoordinator(
+    ILogger<ScanCoordinator> primaryLogger,
+    DailyFileLoggerProvider? dailyLoggerProvider = null)
 {
+    private readonly ILogger logger = dailyLoggerProvider is null
+        ? primaryLogger
+        : new ResilientLogger(primaryLogger, dailyLoggerProvider.CreateLogger("WebAssistant.Http.ScanCoordinator"));
     private readonly SemaphoreSlim acquisitionGate = new(1, 1);
     private int busy;
 
@@ -15,72 +21,95 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
     internal async Task<IResult> ExecuteAsync(
         IScanAdapter? adapter,
         ScanRequest? request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? operationId = null)
     {
+        var started = Stopwatch.GetTimestamp();
+        string stage = "validation";
+        string? publicScannerId = null;
+        string? backendName = null;
+        string? requestedSourceName = null;
+        ScanSource? resolvedSource = null;
+        int? attempt = null;
+        int? pageCount = null;
+        ScannerDevice? selected = null;
+
+        IResult Fail(int status, string code, string title, string detail, string? operation = null)
+        {
+            logger.LogWarning(
+                "scanner.scan outcome=failure code={Code} status={Status} stage={Stage} backend={Backend} scannerId={ScannerId} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt={Attempt} elapsedMs={ElapsedMs:F1}",
+                code, status, stage, backendName, publicScannerId, requestedSourceName,
+                resolvedSource, attempt, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            var fields = new Dictionary<string, object?> { ["code"] = code, ["stage"] = stage };
+            if (operationId is not null) fields["operationId"] = operationId;
+            if (operation is not null) fields["operation"] = operation;
+            if (publicScannerId is not null) fields["scannerId"] = publicScannerId;
+            if (backendName is not null) fields["backend"] = backendName;
+            if (requestedSourceName is not null) fields["requestedSource"] = requestedSourceName;
+            if (resolvedSource.HasValue) fields["resolvedSource"] = resolvedSource.Value.ToString().ToLowerInvariant();
+            if (attempt.HasValue) fields["attempt"] = attempt.Value;
+            if (pageCount.HasValue) fields["pageCount"] = pageCount.Value;
+            return Results.Problem(statusCode: status, title: title, detail: detail, extensions: fields);
+        }
+
         if (request is null || string.IsNullOrWhiteSpace(request.ScannerId))
         {
             logger.LogWarning("Не указан scannerId");
-            return Results.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Не указан scannerId");
+            return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Не указан scannerId",
+                "Выберите сканер и повторите запрос.");
         }
 
         var scannerId = request.ScannerId;
-        if (!ScannerIdentity.TryParse(scannerId, out _))
+        if (!ScannerIdentity.TryParse(scannerId, out var backend))
         {
-            logger.LogWarning("Получен некорректный scannerId: {ScannerId}", SafeLogText(scannerId));
-            return Results.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Некорректный scannerId");
+            logger.LogWarning("Получен некорректный scannerId");
+            return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Некорректный scannerId",
+                "Обновите список сканеров и выберите устройство.");
         }
 
+        publicScannerId = scannerId;
+        backendName = backend.ToString().ToLowerInvariant();
         if (!TryParseRequestedSource(request.Source, out var requestedSource))
         {
             logger.LogWarning("Получен некорректный source");
-            return Results.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Некорректный source");
+            return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Некорректный source",
+                "Выберите допустимый источник сканирования.");
         }
 
+        requestedSourceName = requestedSource.ToString().ToLowerInvariant();
         var duplex = request.Settings?.Duplex ?? false;
         if (duplex && requestedSource is not RequestedScanSource.Feeder)
         {
             logger.LogWarning("Двустороннее сканирование запрошено не для source=feeder");
-            return Results.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Некорректное сочетание source и duplex");
+            return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Некорректное сочетание source и duplex",
+                "Двусторонний режим требует явно выбранного податчика.");
         }
 
         if (!TryParseRequestedSettings(request.Settings, out var requestedSettings))
         {
             logger.LogWarning("Получены некорректные scanner settings");
-            return Results.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Некорректные параметры сканирования");
+            return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Некорректные параметры сканирования",
+                "Проверьте параметры сканирования.");
         }
 
         if (adapter is null)
         {
             logger.LogError("Модуль сканирования недоступен для текущей платформы");
-            return Results.Problem(
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Модуль сканирования недоступен");
+            return Fail(StatusCodes.Status503ServiceUnavailable, "scanner_backend_unavailable", "Модуль сканирования недоступен",
+                "Проверьте доступность модуля сканирования.");
         }
 
         if (!await acquisitionGate.WaitAsync(0, cancellationToken))
         {
             logger.LogWarning("Операция сканирования отклонена: scanner resource занят");
-            return Results.Problem(
-                statusCode: StatusCodes.Status409Conflict,
-                title: "Сканер занят",
-                detail: "Другая операция сканирования уже выполняется.");
+            return Fail(StatusCodes.Status409Conflict, "scanner_busy", "Сканер занят",
+                "Другая операция сканирования уже выполняется.");
         }
 
         Volatile.Write(ref busy, 1);
-        ScannerDevice? selected = null;
-
         try
         {
+            stage = "scan_adapter";
             var requiresCapabilities = requestedSource == RequestedScanSource.Auto;
             selected = requiresCapabilities
                 ? await adapter.GetScannerCapabilitiesAsync(scannerId, cancellationToken)
@@ -91,22 +120,22 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                 logger.LogWarning(
                     "Запрошенный scannerId не найден: {ScannerId}",
                     SafeLogText(scannerId));
-                return Results.Problem(
-                    statusCode: StatusCodes.Status404NotFound,
-                    title: "Сканер не найден");
+                return Fail(StatusCodes.Status404NotFound, "scanner_device_not_found", "Сканер не найден",
+                    "Обновите список сканеров и выберите устройство.");
             }
 
             if (requiresCapabilities &&
                 selected.CapabilityState == ScannerCapabilityState.Unavailable)
             {
+                stage = "capabilities";
                 logger.LogWarning(
                     "Автовыбор источника невозможен: capabilities недоступны scannerId={ScannerId}",
                     SafeLogText(selected.Id));
-                return Results.Problem(
-                    statusCode: StatusCodes.Status503ServiceUnavailable,
-                    title: "Возможности сканера недоступны");
+                return Fail(StatusCodes.Status503ServiceUnavailable, "scanner_capabilities_unavailable", "Возможности сканера недоступны",
+                    "Повторите получение возможностей сканера.");
             }
 
+            stage = "validation";
             ScanSource source;
             ScannerEffectiveSettings effectiveSettings;
             var hasKnownCapabilities =
@@ -130,9 +159,8 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                         "Некорректный запрос источника сканирования exceptionType={ExceptionType} hresult={HResult}",
                         exception.GetType().Name,
                         FormatHResult(exception));
-                    return Results.Problem(
-                        statusCode: StatusCodes.Status400BadRequest,
-                        title: "Некорректные параметры сканирования");
+                    return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Некорректные параметры сканирования",
+                        "Проверьте параметры сканирования.");
                 }
                 catch (NotSupportedException exception)
                 {
@@ -140,9 +168,8 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                         "Запрошенный режим сканирования не поддерживается exceptionType={ExceptionType} hresult={HResult}",
                         exception.GetType().Name,
                         FormatHResult(exception));
-                    return Results.Problem(
-                        statusCode: StatusCodes.Status422UnprocessableEntity,
-                        title: "Режим сканирования не поддерживается");
+                    return Fail(StatusCodes.Status422UnprocessableEntity, "scanner_mode_unsupported", "Режим сканирования не поддерживается",
+                        "Выберите поддерживаемый режим.");
                 }
 
                 try
@@ -159,9 +186,8 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                         "Некорректные normalized scanner settings exceptionType={ExceptionType} hresult={HResult}",
                         exception.GetType().Name,
                         FormatHResult(exception));
-                    return Results.Problem(
-                        statusCode: StatusCodes.Status400BadRequest,
-                        title: "Некорректные параметры сканирования");
+                    return Fail(StatusCodes.Status400BadRequest, "scanner_request_invalid", "Некорректные параметры сканирования",
+                        "Проверьте параметры сканирования.");
                 }
                 catch (NotSupportedException exception)
                 {
@@ -169,9 +195,8 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                         "Scanner settings не поддерживаются выбранным режимом exceptionType={ExceptionType} hresult={HResult}",
                         exception.GetType().Name,
                         FormatHResult(exception));
-                    return Results.Problem(
-                        statusCode: StatusCodes.Status422UnprocessableEntity,
-                        title: "Настройки сканирования не поддерживаются");
+                    return Fail(StatusCodes.Status422UnprocessableEntity, "scanner_settings_unsupported", "Настройки сканирования не поддерживаются",
+                        "Выберите поддерживаемые параметры.");
                 }
             }
             else
@@ -183,83 +208,55 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                     requestedSettings.PaperSize);
             }
 
-            var safeScannerId = SafeLogText(selected.Id);
-            var safeScannerName = SafeLogText(selected.Name);
-            logger.LogInformation(
-                "Начало сканирования scannerId={ScannerId} scannerName={ScannerName} source={ScanSource} capabilityState={CapabilityState}",
-                safeScannerId,
-                safeScannerName,
-                source,
-                selected.CapabilityState.ToString().ToLowerInvariant());
+            var safeScannerId = publicScannerId;
+            resolvedSource = source;
+            attempt = 1;
+            stage = "scan_adapter";
+            void LogAttempt()
+            {
+                logger.LogInformation(
+                    "Начало сканирования scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} source={ScanSource} attempt={Attempt} capabilityState={CapabilityState} dpi={Dpi} colorMode={ColorMode} paperSize={PaperSize}",
+                    safeScannerId, backendName, requestedSourceName, resolvedSource, attempt,
+                    selected.CapabilityState.ToString().ToLowerInvariant(),
+                    effectiveSettings.Dpi, effectiveSettings.ColorMode, effectiveSettings.PaperSize);
+            }
 
+            LogAttempt();
             Stream pdf;
             try
             {
                 pdf = await adapter.ScanAsync(
-                    selected.Id,
-                    source,
-                    effectiveSettings,
-                    cancellationToken);
+                    selected.Id, source, effectiveSettings, cancellationToken);
             }
-            catch (ScannerFeederEmptyException) when (
+            catch (Exception exception) when (
                 requestedSource == RequestedScanSource.Auto &&
                 source == ScanSource.Feeder &&
-                selected.Backend == ScannerBackend.Sane &&
-                selected.SupportsFlatbed)
+                selected.SupportsFlatbed &&
+                ScannerFailure.AllowsFallback(exception, selected))
             {
+                var cause = exception is ScannerStageException staged ? staged.Cause : exception;
                 logger.LogInformation(
-                    "SANE feeder не вернул страниц; Auto повторяет сканирование со стекла scannerId={ScannerId} scannerName={ScannerName}",
-                    safeScannerId,
-                    safeScannerName);
+                    "scanner.scan outcome=fallback scannerId={ScannerId} backend={Backend} attempt=1 source=Feeder exceptionType={ExceptionType} hresult={HResult}",
+                    safeScannerId, backendName, cause.GetType().Name, FormatHResult(cause));
+                resolvedSource = ScanSource.Glass;
+                attempt = 2;
+                cancellationToken.ThrowIfCancellationRequested();
+                LogAttempt();
                 pdf = await adapter.ScanAsync(
-                    selected.Id,
-                    ScanSource.Glass,
-                    effectiveSettings,
-                    cancellationToken);
-            }
-            catch (DeviceFeederEmptyException) when (
-                requestedSource == RequestedScanSource.Auto &&
-                source == ScanSource.Feeder &&
-                selected.SupportsFlatbed)
-            {
-                logger.LogInformation(
-                    "Автовыбор feeder оказался пустым; повторное сканирование со стекла scannerId={ScannerId} scannerName={ScannerName}",
-                    safeScannerId,
-                    safeScannerName);
-                pdf = await adapter.ScanAsync(
-                    selected.Id,
-                    ScanSource.Glass,
-                    effectiveSettings,
-                    cancellationToken);
-            }
-            catch (DeviceOfflineException) when (
-                requestedSource == RequestedScanSource.Auto &&
-                source == ScanSource.Feeder &&
-                selected.Backend == ScannerBackend.Sane &&
-                selected.FeederPaperState == FeederPaperState.Unknown &&
-                selected.SupportsFlatbed)
-            {
-                logger.LogInformation(
-                    "SANE feeder при неизвестном состоянии бумаги вернул offline/invalid; повторное сканирование со стекла scannerId={ScannerId} scannerName={ScannerName}",
-                    safeScannerId,
-                    safeScannerName);
-                pdf = await adapter.ScanAsync(
-                    selected.Id,
-                    ScanSource.Glass,
-                    effectiveSettings,
-                    cancellationToken);
+                    selected.Id, ScanSource.Glass, effectiveSettings, cancellationToken);
             }
 
+            stage = "pdf_handoff";
             if (!pdf.CanRead || (pdf.CanSeek && pdf.Length == 0))
             {
                 await pdf.DisposeAsync();
                 logger.LogError("Сканер не вернул PDF scannerId={ScannerId}", safeScannerId);
-                return Results.Problem(
-                    statusCode: StatusCodes.Status502BadGateway,
-                    title: "Сканер не вернул PDF");
+                return Fail(StatusCodes.Status502BadGateway, "scanner_pdf_failed", "Сканер не вернул PDF",
+                    "Не получен читаемый PDF. Повторите операцию.");
             }
 
-            logger.LogInformation("Сканирование успешно завершено scannerId={ScannerId}", safeScannerId);
+            logger.LogInformation("Сканирование успешно завершено scannerId={ScannerId} source={Source} attempt={Attempt} elapsedMs={ElapsedMs:F1}",
+                safeScannerId, resolvedSource, attempt, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Results.Stream(pdf, contentType: "application/pdf");
         }
         catch (ScannerOperationTimeoutException exception)
@@ -270,14 +267,10 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                 exception.Backend,
                 SafeLogText(scannerId),
                 (long)exception.Timeout.TotalMilliseconds);
-            return Results.Problem(
-                statusCode: StatusCodes.Status504GatewayTimeout,
-                title: "Превышено время ожидания операции со сканером",
-                extensions: new Dictionary<string, object?>
-                {
-                    ["code"] = "scanner_operation_timeout",
-                    ["operation"] = OperationName(exception.Operation)
-                });
+            stage = OperationName(exception.Operation);
+            return Fail(StatusCodes.Status504GatewayTimeout, "scanner_operation_timeout",
+                "Превышено время ожидания операции со сканером",
+                "Дождитесь готовности устройства и повторите запрос.", stage);
         }
         catch (ScannerWorkerRecoveryException exception)
         {
@@ -287,14 +280,10 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                 exception.Backend,
                 SafeLogText(scannerId),
                 exception.WorkerProcessId);
-            return Results.Problem(
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Не удалось восстановить scanner worker",
-                extensions: new Dictionary<string, object?>
-                {
-                    ["code"] = "scanner_worker_recovery_failed",
-                    ["operation"] = OperationName(exception.Operation)
-                });
+            stage = OperationName(exception.Operation);
+            return Fail(StatusCodes.Status503ServiceUnavailable, "scanner_worker_recovery_failed",
+                "Не удалось восстановить подсистему сканирования",
+                "Передайте идентификатор операции специалисту.", stage);
         }
 
         catch (ScannerBackendUnavailableException exception)
@@ -306,9 +295,9 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
                 SafeLogText(scannerId),
                 diagnosticException.GetType().Name,
                 FormatHResult(diagnosticException));
-            return Results.Problem(
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Backend сканера недоступен");
+            stage = "discovery";
+            return Fail(StatusCodes.Status503ServiceUnavailable, "scanner_backend_unavailable",
+                "Подсистема сканера недоступна", "Проверьте доступность устройства и его подсистемы.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -319,20 +308,39 @@ internal sealed class ScanCoordinator(ILogger<ScanCoordinator> logger)
         }
         catch (Exception exception)
         {
-            logger.LogError(
-                "Ошибка сканирования scannerId={ScannerId} exceptionType={ExceptionType} hresult={HResult}",
-                selected is null ? SafeLogText(scannerId) : SafeLogText(selected.Id),
-                exception.GetType().Name,
-                FormatHResult(exception));
-            return Results.Problem(
-                statusCode: StatusCodes.Status502BadGateway,
-                title: "Ошибка сканирования");
+            var cause = exception;
+            if (exception is ScannerStageException staged)
+            {
+                stage = staged.Stage;
+                pageCount = staged.PageCount;
+                cause = staged.Cause;
+                logger.LogWarning("scanner.scan stage={Stage} pageCount={PageCount}", stage, pageCount);
+            }
+            // Не использовать Message, StackTrace или произвольные поля исключения.
+            Exception? diagnostic = cause;
+            for (var depth = 0; diagnostic is not null && depth < 4; depth++)
+            {
+                logger.LogError(
+                    "Ошибка сканирования scannerId={ScannerId} exceptionType={ExceptionType} hresult={HResult} depth={Depth}",
+                    publicScannerId, SafeLogText(diagnostic.GetType().Name), FormatHResult(diagnostic), depth);
+                diagnostic = diagnostic.InnerException;
+            }
+            var failure = ScannerFailure.Classify(exception);
+            return Fail(StatusCodes.Status502BadGateway, failure.Code, failure.Title, failure.Detail);
         }
         finally
         {
             Volatile.Write(ref busy, 0);
             acquisitionGate.Release();
         }
+    }
+
+    internal static IResult InvalidJsonProblem(string? operationId, string title)
+    {
+        var fields = new Dictionary<string, object?> { ["code"] = "scanner_request_invalid", ["stage"] = "validation" };
+        if (operationId is not null) fields["operationId"] = operationId;
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: title,
+            detail: "Передайте корректный JSON-запрос сканирования.", extensions: fields);
     }
 
     private static string OperationName(ScannerOperationKind operation) => operation switch

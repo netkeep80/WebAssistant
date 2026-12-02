@@ -79,7 +79,7 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
         }
 
         var device = matches[0];
-        var caps = await controller.GetCaps(device, cancellationToken);
+        var caps = await ScannerStageException.RunAsync("capabilities", () => controller.GetCaps(device, cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
         var paperSourceCaps = caps.PaperSourceCaps;
         return new ScannerDevice(
@@ -137,9 +137,16 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
         }
 
         var device = matches[0];
-        var caps = await controller.GetCaps(device, cancellationToken);
+        var caps = await ScannerStageException.RunAsync("capabilities", () => controller.GetCaps(device, cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureSourceSupported(caps.PaperSourceCaps, source);
+        try
+        {
+            EnsureSourceSupported(caps.PaperSourceCaps, source);
+        }
+        catch (Exception exception) when (ScannerStageException.CanWrap(exception))
+        {
+            throw new ScannerStageException("validation", exception);
+        }
 
         var options = new ScanOptions
         {
@@ -159,9 +166,13 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
                     images.Add(image);
                 }
             }
-            catch (DeviceFeederEmptyException exception) when (source == ScanSource.Feeder)
+            catch (DeviceFeederEmptyException exception) when (source == ScanSource.Feeder && images.Count == 0)
             {
-                throw new ScannerFeederEmptyException(exception);
+                throw new ScannerStageException("acquisition", new ScannerFeederEmptyException(exception), 0);
+            }
+            catch (Exception exception) when (ScannerStageException.CanWrap(exception))
+            {
+                throw new ScannerStageException("acquisition", exception, images.Count);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -169,10 +180,10 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
             {
                 if (source == ScanSource.Feeder)
                 {
-                    throw new ScannerFeederEmptyException();
+                    throw new ScannerStageException("acquisition", new ScannerFeederEmptyException(), 0);
                 }
 
-                throw new InvalidOperationException("Сканер не вернул ни одной страницы.");
+                throw new ScannerStageException("acquisition", new InvalidOperationException("Сканер не вернул ни одной страницы."), 0);
             }
 
             var pdf = new MemoryStream();
@@ -201,9 +212,11 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
                 pdf.Position = 0;
                 return pdf;
             }
-            catch
+            catch (Exception exception)
             {
                 pdf.Dispose();
+                if (ScannerStageException.CanWrap(exception))
+                    throw new ScannerStageException("pdf_generation", exception, images.Count);
                 throw;
             }
         }

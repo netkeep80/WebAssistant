@@ -5,6 +5,7 @@ namespace WebAssistant.Http;
 
 internal sealed class RequestLoggingMiddleware
 {
+    internal static readonly object OperationIdKey = new();
     private readonly RequestDelegate next;
     private readonly ILogger logger;
 
@@ -32,12 +33,9 @@ internal sealed class RequestLoggingMiddleware
 
         var started = Stopwatch.GetTimestamp();
         var scannerId = TryGetSafeScannerId(context);
-        var operationId = Activity.Current?.TraceId.ToString();
-        if (string.IsNullOrWhiteSpace(operationId))
-        {
-            operationId = Guid.NewGuid().ToString("N");
-        }
-
+        // Идентификатор относится к одному запросу, а не к клиентской распределённой трассе.
+        var operationId = Guid.NewGuid().ToString("N");
+        context.Items[OperationIdKey] = operationId;
         using var scope = logger.BeginScope(
             new Dictionary<string, object?>
             {

@@ -1,0 +1,57 @@
+using NAPS2.Scan.Exceptions;
+using WebAssistant.Scanning;
+using Xunit;
+
+#pragma warning disable CA2252
+
+namespace WebAssistant.CoreTests;
+
+public sealed class ScannerFailureTests
+{
+    [Theory]
+    [InlineData("busy", "scanner_device_busy")]
+    [InlineData("cover", "scanner_cover_open")]
+    [InlineData("warming", "scanner_device_warming_up")]
+    [InlineData("offline", "scanner_device_unavailable")]
+    [InlineData("not_found", "scanner_device_not_found")]
+    [InlineData("unsupported", "scanner_mode_unsupported")]
+    [InlineData("unknown", "scanner_unknown_failure")]
+    public void ClassifierUsesTypedEvidenceNotMessage(string failure, string code)
+    {
+        Exception exception = failure switch
+        {
+            "busy" => new DeviceBusyException(),
+            "cover" => new DeviceCoverOpenException(),
+            "warming" => new DeviceWarmingUpException(),
+            "offline" => new DeviceOfflineException(),
+            "not_found" => new DeviceNotFoundException(),
+            "unsupported" => new NoFeederSupportException(),
+            _ => new InvalidOperationException("IO_ERROR NO_DOCS WA_PRIVATE")
+        };
+        var outcome = ScannerFailure.Classify(exception);
+        Assert.Equal(code, outcome.Code);
+        Assert.DoesNotContain("WA_PRIVATE", outcome.Detail);
+    }
+
+    [Fact]
+    public void SaneFallbackDoesNotMaskPartialAcquisitionOrCommunicationFailure()
+    {
+        var scanner = new ScannerDevice(
+            ScannerIdentity.Create(ScannerBackend.Sane, "fixture"), "Сканер",
+            SupportsFeeder: true, FeederPaperState: FeederPaperState.Unknown);
+        Assert.True(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "acquisition", new DeviceFeederEmptyException(), 0), scanner));
+        Assert.True(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "acquisition", new DeviceOfflineException(), 0), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "acquisition", new DeviceOfflineException(), 1), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "acquisition", new DeviceCommunicationException(), 0), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "capabilities", new DeviceOfflineException()), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "pdf_generation", new DeviceFeederEmptyException(), 1), scanner));
+    }
+}
+
+#pragma warning restore CA2252

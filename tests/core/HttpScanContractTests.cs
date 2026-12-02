@@ -680,6 +680,64 @@ public sealed class HttpScanContractTests
         Assert.Matches("^[0-9a-f]{32}$", problem.GetProperty("operationId").GetString()!);
     }
 
+    [Theory]
+    [InlineData("acquisition", 1, "scanner_partial_acquisition_failed")]
+    [InlineData("capabilities", 0, "scanner_feeder_empty")]
+    [InlineData("pdf_generation", 1, "scanner_pdf_failed")]
+    public async Task Scan_AutoDoesNotRetryNonemptyOrNonAcquisitionFailure(
+        string stage, int pages, string expectedCode)
+    {
+        var scanner = CreateScanner(ScannerBackend.Sane, "stage-fixture", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true, paperState: FeederPaperState.Unknown);
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, _, _) => Task.FromException<Stream>(new ScannerStageException(
+                stage, new DeviceFeederEmptyException(), pages)));
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+        using var response = await PostScanAsync(client, new { scannerId = scanner.Id, source = "auto" });
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(1, adapter.ScanCalls);
+        Assert.Equal(stage, json.RootElement.GetProperty("stage").GetString());
+        Assert.Equal(expectedCode, json.RootElement.GetProperty("code").GetString());
+        Assert.Equal(pages, json.RootElement.GetProperty("pageCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task Scan_AutoSecondFailureIdentifiesActualAttempt()
+    {
+        var scanner = CreateScanner(ScannerBackend.Sane, "attempt-fixture", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true, paperState: FeederPaperState.Unknown);
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, source, _) => Task.FromException<Stream>(new ScannerStageException("acquisition",
+                source == ScanSource.Feeder ? new DeviceFeederEmptyException() : new DeviceCommunicationException(), 0)));
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+        using var response = await PostScanAsync(client, new { scannerId = scanner.Id, source = "auto" });
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(2, adapter.ScanCalls);
+        Assert.Equal("glass", json.RootElement.GetProperty("resolvedSource").GetString());
+        Assert.Equal(2, json.RootElement.GetProperty("attempt").GetInt32());
+        Assert.Equal("scanner_device_communication_failed", json.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Scan_InvalidJsonHasSafeCorrelatableProblem()
+    {
+        using var factory = CreateFactory(FakeScanAdapter.WithPdf([], PdfBytes));
+        using var client = factory.CreateClient();
+        using var content = new StringContent("{invalid-WA_PRIVATE_JSON", System.Text.Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync("/v1/scan", content);
+        var body = await response.Content.ReadAsStringAsync();
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("scanner_request_invalid", json.RootElement.GetProperty("code").GetString());
+        Assert.Equal("validation", json.RootElement.GetProperty("stage").GetString());
+        Assert.Matches("^[0-9a-f]{32}$", json.RootElement.GetProperty("operationId").GetString()!);
+        Assert.DoesNotContain("WA_PRIVATE_JSON", body, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task EmptyPdf_DoesNotBecomeSuccessfulDocument()
     {

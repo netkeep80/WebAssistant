@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
@@ -165,7 +166,7 @@ public sealed class DiagnosticsContractTests
         var adapter = new FakeScanAdapter(
             [new ScannerDevice(scannerId, "Сканер")],
             (_, _) => Task.FromException<Stream>(
-                new InvalidOperationException("scanner failure")));
+                new InvalidOperationException("scanner failure", new InvalidOperationException("WA_PRIVATE_INNER\r\nsecret"))));
         using var fixture = CreateFixture(adapter);
         using var client = fixture.Factory.CreateClient();
 
@@ -181,6 +182,19 @@ public sealed class DiagnosticsContractTests
         Assert.Contains(scannerId, log);
         Assert.DoesNotContain("scanner failure", log);
         Assert.DoesNotContain("System.InvalidOperationException:", log);
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var operationId = problem.RootElement.GetProperty("operationId").GetString();
+        Assert.Matches("^[0-9a-f]{32}$", operationId!);
+        var matching = log.Split('\n').Where(line => line.Contains("operationId=" + operationId, StringComparison.Ordinal)).ToArray();
+        Assert.Contains(matching, line => line.Contains("code=scanner_unknown_failure", StringComparison.Ordinal));
+        Assert.Contains(matching, line => line.Contains("POST /v1/scan", StringComparison.Ordinal) && line.Contains("status=502", StringComparison.Ordinal));
+        Assert.DoesNotContain("WA_PRIVATE_INNER", log);
+        using var logResponse = await client.GetAsync($"/v1/diag/logs?date={DateTimeOffset.Now:yyyy-MM-dd}");
+        Assert.Equal(HttpStatusCode.OK, logResponse.StatusCode);
+        var browserLog = await logResponse.Content.ReadAsStringAsync();
+        Assert.Contains("operationId=" + operationId, browserLog);
+        Assert.DoesNotContain("WA_PRIVATE_INNER", browserLog);
+        Assert.DoesNotContain("scanner failure", browserLog);
     }
 
 

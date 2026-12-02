@@ -8,6 +8,23 @@ namespace WebAssistant.CoreTests;
 public sealed class RequestLoggingMiddlewareTests
 {
     [Fact]
+    public async Task RequestsReceiveSeparateOperationIdsEvenWithinOneActivity()
+    {
+        var ids = new List<string>();
+        var middleware = new RequestLoggingMiddleware(
+            context =>
+            {
+                ids.Add(Assert.IsType<string>(context.Items[RequestLoggingMiddleware.OperationIdKey]));
+                return Task.CompletedTask;
+            }, new CaptureLogger<RequestLoggingMiddleware>());
+        using var activity = new System.Diagnostics.Activity("shared-trace").Start();
+        await middleware.InvokeAsync(CreateApiContext());
+        await middleware.InvokeAsync(CreateApiContext());
+        Assert.All(ids, id => Assert.Matches("^[0-9a-f]{32}$", id));
+        Assert.NotEqual(ids[0], ids[1]);
+    }
+
+    [Fact]
     public async Task RequestAbortedCancellation_IsNotLoggedAsErrorOrSuccessful200()
     {
         using var cancellation = new CancellationTokenSource();

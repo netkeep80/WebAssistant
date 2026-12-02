@@ -501,7 +501,7 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (images.Count == 0)
             {
-                throw new InvalidOperationException("Сканер не вернул ни одной страницы.");
+                throw new ScannerStageException("acquisition", new InvalidOperationException("Сканер не вернул ни одной страницы."), 0);
             }
 
             var pdf = new MemoryStream();
@@ -560,9 +560,11 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
                 pdf.Position = 0;
                 return pdf;
             }
-            catch
+            catch (Exception exception)
             {
                 pdf.Dispose();
+                if (ScannerStageException.CanWrap(exception))
+                    throw new ScannerStageException("pdf_generation", exception, images.Count);
                 throw;
             }
         }
@@ -661,13 +663,15 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
 
             return acquired;
         }
-        catch
+        catch (Exception exception)
         {
             foreach (var image in acquired)
             {
                 image.Dispose();
             }
 
+            if (ScannerStageException.CanWrap(exception))
+                throw new ScannerStageException("acquisition", exception, acquired.Count);
             throw;
         }
     }
