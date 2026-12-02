@@ -119,7 +119,7 @@
     {
       "id": "WA-SCAN-007",
       "kind": "required",
-      "statement": "Встроенная diagnostic/service panel является generic browser client scanner API: listing показывает identity endpoints, а mode и normalized settings строятся из canonical scanner-settings schema и capability projection только после выбора scannerId, без backend/model-specific hardcoding. Панель предоставляет один mode selector, одну action Сканировать, read-only информацию о scanner endpoint и capability-driven controls для accepted normalized settings."
+      "statement": "Встроенная diagnostic/service panel является generic browser client scanner API: listing показывает identity endpoints, а mode и normalized settings строятся из canonical scanner-settings schema и capability projection только после выбора scannerId, без backend/model-specific hardcoding. Панель предоставляет один mode selector, одну action Сканировать, read-only информацию о scanner endpoint и capability-driven controls для accepted normalized settings. При ошибке POST /v1/scan панель показывает безопасные title/detail и раскрываемые технические поля по закрытому списку, не интерпретирует HTML, корректно обрабатывает прежние/неизвестные ошибки, сетевой отказ и устаревшие ответы."
     },
     {
       "id": "WA-SCAN-008",
@@ -139,7 +139,7 @@
     {
       "id": "WA-LOG-001",
       "kind": "required",
-      "statement": "Технические журналы не содержат PDF bytes, Base64 или содержимое страниц/документов."
+      "statement": "Технические журналы не содержат PDF bytes, Base64 или содержимое страниц/документов. В доступный браузеру журнал сканирования произвольные сообщения, исключения и scopes SDK не передаются. Допускаются только проверенные события lifecycle worker и ограниченная проекция TWAIN self-report с PID, архитектурой, стадией, DSM, безопасным именем файла, числовой версией и SHA-256; пути модулей и произвольные поля отбрасываются."
     },
     {
       "id": "WA-LOG-002",

@@ -9,8 +9,9 @@ internal sealed class ScannerStageException(
     string stage, Exception cause, int? pageCount = null)
     : Exception("Ошибка на границе операции сканирования.", cause)
 {
-    internal string Stage { get; } = stage;
-    internal int? PageCount { get; } = pageCount;
+    internal string Stage { get; } = stage is "validation" or "discovery" or "capabilities" or
+        "acquisition" or "pdf_generation" or "pdf_handoff" ? stage : "scan_adapter";
+    internal int? PageCount { get; } = pageCount is >= 0 ? pageCount : null;
     internal Exception Cause => InnerException!;
 
     internal static bool CanWrap(Exception exception) =>
@@ -45,7 +46,7 @@ internal sealed record ScannerFailure(string Code, string Title, string Detail)
             exception is ScannerStageException { PageCount: > 0 })
         {
             return new("scanner_partial_acquisition_failed", "Получение страниц прервано",
-                "Получены не все страницы, документ не передан. Проверьте податчик и повторите операцию.");
+                "После получения страниц операция завершилась ошибкой, документ не передан. Проверьте податчик и повторите операцию.");
         }
 
         return cause switch

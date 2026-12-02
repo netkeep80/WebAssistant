@@ -5,6 +5,7 @@ using NAPS2.Images;
 using NAPS2.Images.Gdi;
 using NAPS2.Pdf;
 using NAPS2.Scan;
+using WebAssistant.Logging;
 
 #pragma warning disable CA2252
 
@@ -29,7 +30,7 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
         scanningContext = new ScanningContext(new GdiImageContext());
         if (logger is not null)
         {
-            scanningContext.Logger = logger;
+            scanningContext.Logger = new SafeScannerSdkLogger(logger);
         }
         scanningContext.SetUpWin32Worker();
         scanningContext.WorkerLeaseAcquired = lease =>

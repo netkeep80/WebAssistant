@@ -53,6 +53,7 @@
     "tests/linux-systemd/run-installer-acceptance.sh",
     "tests/core/HttpScanContractTests.cs",
     "tests/core/ScannerFailureTests.cs",
+    "tests/core/SafeScannerSdkLoggerTests.cs",
     "tests/core/PlatformEndToEndTests.cs",
     "tests/core/ScanAdapterContractTests.cs",
     "tests/core/ScannerIdentityTests.cs",
@@ -331,19 +332,22 @@
     {
       "id": "WA-C-SCANNER-FAILURE-001",
       "kind": "negative",
-      "assertion": "Стабильный безопасный problem response сохраняет HTTP-статус, различает известные/unknown исходы и стадии, фактическую попытку; operationId связывает HTTP и суточный журнал. Запрещены необоснованный fallback и раскрытие текста исключений.",
+      "assertion": "Стабильный безопасный problem response сохраняет HTTP-статус, различает известные/unknown исходы и стадии, фактическую попытку; operationId связывает HTTP и суточный журнал. Запрещены необоснованный fallback и раскрытие текста исключений. Панель безопасно отображает причину и технические поля, не принимает устаревший problem body; SDK-журнал пропускает только допустимые сведения.",
       "requirements": [
         "WA-SCAN-009",
         "WA-SCAN-002",
         "WA-DIAG-001",
-        "WA-LOG-001"
+        "WA-LOG-001",
+        "WA-SCAN-007"
       ],
       "evidence": [
         "tests/core/HttpScanContractTests.cs",
         "tests/core/DiagnosticsContractTests.cs",
         "tests/core/RequestLoggingMiddlewareTests.cs",
         "tests/core/ScannerFailureTests.cs",
-        "webassist/docs/api.md"
+        "webassist/docs/api.md",
+        "tests/core/ScannerSettingsPanelContractTests.cs",
+        "tests/core/SafeScannerSdkLoggerTests.cs"
       ]
     },
     {
@@ -423,7 +427,7 @@
     {
       "id": "WA-C-SCANNER-PANEL-001",
       "kind": "positive",
-      "assertion": "Diagnostic panel сначала получает identity-only scanner listing, а schema и capability projection запрашивает после выбора scannerId; mode/settings controls используют один Scan action и не содержат WIA/TWAIN/SANE/model-specific UI правил.",
+      "assertion": "Diagnostic panel сначала получает identity-only scanner listing, а schema и capability projection запрашивает после выбора scannerId; mode/settings controls используют один Scan action и не содержат WIA/TWAIN/SANE/model-specific UI правил. Панель отображает безопасные ошибки сканирования, код и корреляцию, корректно деградирует при legacy/non-JSON/network и игнорирует запоздавший ответ.",
       "requirements": [
         "WA-SCAN-006",
         "WA-SCAN-007"
@@ -492,14 +496,15 @@
     {
       "id": "WA-C-DIAGNOSTICS-001",
       "kind": "negative",
-      "assertion": "Diagnostics ограничена безопасной runtime-информацией и собственными daily logs; arbitrary paths и document contents в logs запрещены.",
+      "assertion": "Diagnostics ограничена безопасной runtime-информацией и собственными daily logs; arbitrary paths и document contents в logs запрещены. Поток SDK ограничен структурированными worker/TWAIN событиями, без путей и произвольного текста.",
       "requirements": [
         "WA-DIAG-001",
         "WA-LOG-001"
       ],
       "evidence": [
         "tests/core/DiagnosticsContractTests.cs",
-        "tests/core/RequestLoggingMiddlewareTests.cs"
+        "tests/core/RequestLoggingMiddlewareTests.cs",
+        "tests/core/SafeScannerSdkLoggerTests.cs"
       ]
     },
     {

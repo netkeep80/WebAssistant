@@ -319,6 +319,7 @@ Base64, JSON-конверт документа и ZIP/растровый кон�
 - элементы управления для принятых нормализованных настроек, построенные по возможностям;
 - одно действие `Сканировать`;
 - просмотр, открытие и сохранение полученного PDF;
+- при отказе — краткую причину, рекомендации и раскрываемые технические сведения (`code`, HTTP, `operationId`, известная стадия, источник и попытка). Панель не интерпретирует HTML, не выводит произвольные поля ответа, обрабатывает прежний формат ошибки и игнорирует ответы от предыдущего выбора устройства;
 - состояние времени выполнения и собственный журнал WebAssistant.
 
 Панель не хранит пользовательские предпочтения сканирования как профиль.
@@ -385,7 +386,7 @@ Package-owned fingerprint вычисляется один раз на проце
 
 Возвращает собственный суточный журнал WebAssistant как `text/plain`.
 
-Каждый versioned HTTP-запрос получает `operationId`. Тот же идентификатор проходит в scanner/backend events и на реальной NAPS2 `worker.acquire` boundary связывается с exact `workerPid`; spare workers не назначаются операции по времени появления или parent PID. X86 worker сам сообщает requested/resolved/effective DSM, реально загруженные `twain_32.dll` или `twaindsm.dll`, vendor DS modules и их path/version/SHA-256. Для `GetCaps` Debug фиксирует begin/end/outcome/duration границы `dsOpen`, `feederSetFalse`, `feederGetFalse`, `flatbedCaps`, `feederSetTrue`, `feederGetTrue`, `feederCaps`, `duplex` и `metadata`; последний `begin` без `end` локализует зависший native boundary. Timeout/watchdog/kill/recovery в эту диагностику не входят.
+Каждый versioned HTTP-запрос получает `operationId`. Тот же идентификатор проходит в scanner/backend events и на реальной NAPS2 `worker.acquire` boundary связывается с exact `workerPid`; spare workers не назначаются операции по времени появления или parent PID. X86 worker сообщает запрошенный, разрешённый и фактический DSM, реально загруженные `twain_32.dll` или `twaindsm.dll` и модули поставщика. В суточный журнал переносится только проверенная проекция известного события: допустимое имя файла, числовая версия и SHA-256; `resolvedPath` и `modulePath` не публикуются, непроверенные значения отбрасываются. Произвольный текст, исключения и области журналирования SDK не передаются. Для `GetCaps` Debug фиксирует begin/end/outcome/duration границы `dsOpen`, `feederSetFalse`, `feederGetFalse`, `flatbedCaps`, `feederSetTrue`, `feederGetTrue`, `feederCaps`, `duplex` и `metadata`; последний `begin` без `end` локализует зависший native boundary. События жизненного цикла также фиксируют запрошенное принудительное завершение и его исход, не заменяя подтверждения выхода процесса.
 
 Ошибки `/v1/diag/logs`:
 
