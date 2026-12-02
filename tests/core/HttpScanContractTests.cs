@@ -618,6 +618,68 @@ public sealed class HttpScanContractTests
         Assert.NotEqual("application/pdf", response.Content.Headers.ContentType?.MediaType);
     }
 
+    [Theory]
+    [InlineData("auto", "communication", "scanner_device_communication_failed")]
+    [InlineData("feeder", "communication", "scanner_device_communication_failed")]
+    [InlineData("feeder", "jam", "scanner_paper_jam")]
+    [InlineData("feeder", "empty", "scanner_feeder_empty")]
+    [InlineData("feeder", "unknown", "scanner_unknown_failure")]
+    public async Task Scan_Failure_ReturnsSafeProblemWithoutHiddenFallback(
+        string requestedSource,
+        string failure,
+        string expectedCode)
+    {
+        const string sentinel = "WA_DIAG_PRIVATE_SENTINEL";
+        var scanner = CreateScanner(
+            ScannerBackend.Sane,
+            "synthetic-network-scanner",
+            "Тестовый сканер",
+            supportsFlatbed: true,
+            supportsFeeder: true,
+            supportsDuplex: false,
+            FeederPaperState.Unknown);
+        Exception exception = failure switch
+        {
+            "communication" => new DeviceCommunicationException(),
+            "jam" => new DevicePaperJamException(),
+            "empty" => new ScannerFeederEmptyException(),
+            "unknown" => new InvalidOperationException(
+                sentinel + "\nouter",
+                new InvalidOperationException(sentinel + "\r\ninner")),
+            _ => throw new ArgumentOutOfRangeException(nameof(failure))
+        };
+        var attemptedSources = new List<ScanSource>();
+        var adapter = new FakeScanAdapter(
+            new ScannerDiscoveryResult([scanner]),
+            (_, source, _) =>
+            {
+                attemptedSources.Add(source);
+                return Task.FromException<Stream>(exception);
+            });
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+
+        using var response = await PostScanAsync(client, new
+        {
+            scannerId = scanner.Id,
+            source = requestedSource
+        });
+        var json = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(json);
+        var problem = document.RootElement;
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(new[] { ScanSource.Feeder }, attemptedSources);
+        Assert.Equal(1, adapter.ScanCalls);
+        Assert.DoesNotContain(sentinel, json, StringComparison.Ordinal);
+        Assert.True(problem.TryGetProperty("code", out var code),
+            "В проблемном ответе отсутствует стабильный код диагностики.");
+        Assert.Equal(expectedCode, code.GetString());
+        Assert.False(string.IsNullOrWhiteSpace(problem.GetProperty("detail").GetString()));
+        Assert.Matches("^[0-9a-f]{32}$", problem.GetProperty("operationId").GetString()!);
+    }
+
     [Fact]
     public async Task EmptyPdf_DoesNotBecomeSuccessfulDocument()
     {
