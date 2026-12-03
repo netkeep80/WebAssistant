@@ -338,7 +338,8 @@
         "WA-SCAN-002",
         "WA-DIAG-001",
         "WA-LOG-001",
-        "WA-SCAN-007"
+        "WA-SCAN-007",
+        "WA-LOG-003"
       ],
       "evidence": [
         "tests/core/HttpScanContractTests.cs",
@@ -496,15 +497,14 @@
     {
       "id": "WA-C-DIAGNOSTICS-001",
       "kind": "negative",
-      "assertion": "Diagnostics ограничена безопасной runtime-информацией и собственными daily logs; arbitrary paths и document contents в logs запрещены. Поток SDK ограничен структурированными worker/TWAIN событиями, без путей и произвольного текста.",
+      "assertion": "Diagnostics ограничена безопасной runtime-информацией и собственными daily logs; arbitrary paths и document contents в logs запрещены.",
       "requirements": [
         "WA-DIAG-001",
         "WA-LOG-001"
       ],
       "evidence": [
         "tests/core/DiagnosticsContractTests.cs",
-        "tests/core/RequestLoggingMiddlewareTests.cs",
-        "tests/core/SafeScannerSdkLoggerTests.cs"
+        "tests/core/RequestLoggingMiddlewareTests.cs"
       ]
     },
     {
