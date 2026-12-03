@@ -33,6 +33,33 @@ public sealed class ScannerFailureTests
         Assert.DoesNotContain("WA_PRIVATE", outcome.Detail);
     }
 
+    [Theory]
+    [InlineData("communication", 0, false, 0, true)]
+    [InlineData("communication", 0, true, null, false)]
+    [InlineData("communication", 1, true, 1, false)]
+    [InlineData("jam", 0, true, null, false)]
+    [InlineData("jam", 0, false, 0, true)]
+    [InlineData("empty", 0, true, 0, true)]
+    [InlineData("empty", 1, true, 1, false)]
+    public void AcquisitionEvidenceDoesNotConfuseBufferedOrStartedPageWithZero(
+        string failure, int yieldedPages, bool pageStarted, int? expectedCount, bool fallback)
+    {
+        Exception cause = failure switch
+        {
+            "empty" => new DeviceFeederEmptyException(),
+            "jam" => new DevicePaperJamException(),
+            _ => new DeviceCommunicationException()
+        };
+        var scanner = new ScannerDevice(
+            ScannerIdentity.Create(ScannerBackend.Sane, "r6-page-evidence"), "Сканер",
+            SupportsFeeder: true, FeederPaperState: FeederPaperState.Unknown);
+        var staged = ScannerStageException.FromCompletedAcquisition(cause, yieldedPages, pageStarted);
+        Assert.Equal("acquisition", staged.Stage);
+        Assert.Same(cause, staged.Cause);
+        Assert.Equal(expectedCount, staged.PageCount);
+        Assert.Equal(fallback, ScannerFailure.AllowsFallback(staged, scanner));
+    }
+
     [Fact]
     public void SaneFallbackRequiresCompletedZeroPageAcquisition()
     {

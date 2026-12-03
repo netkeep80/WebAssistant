@@ -316,6 +316,7 @@ public sealed class DiagnosticsContractTests
         });
         Assert.Contains("resolvedSource=Feeder", primary);
         Assert.Contains("resolvedSource=Glass", alternative);
+        Assert.Contains(glassFails ? "pageCount=0" : "pageCount=1", alternative);
         Assert.True(Array.IndexOf(lines, primary) < Array.IndexOf(lines, transition));
         Assert.True(Array.IndexOf(lines, transition) < Array.IndexOf(lines, alternative));
         Assert.True(Array.IndexOf(lines, alternative) < Array.IndexOf(lines, complete));
@@ -335,7 +336,50 @@ public sealed class DiagnosticsContractTests
         }
     }
 
-    private sealed class FallbackLogAdapter(ScannerDevice scanner, Exception failure, bool glassFails) : IScanAdapter
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AutoFirstSuccessDoesNotStartAlternativeAndPreservesPageCount(bool feederAbsent)
+    {
+        var expectedSource = feederAbsent ? ScanSource.Glass : ScanSource.Feeder;
+        var scanner = new ScannerDevice(
+            ScannerIdentity.Create(ScannerBackend.Sane, "r6-success-fixture"), "Сканер",
+            ScannerBackend.Sane, SupportsFlatbed: true, SupportsFeeder: true,
+            FeederPaperState: feederAbsent ? FeederPaperState.Absent : FeederPaperState.Present);
+        var adapter = new FallbackLogAdapter(scanner, null, false);
+        using var fixture = CreateFixture(adapter);
+        using var client = fixture.Factory.CreateClient();
+
+        using var response = await client.PostAsJsonAsync("/v1/scan",
+            new { scannerId = scanner.Id, source = "auto" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(DocumentPdfBytes, await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal(expectedSource, Assert.Single(adapter.Sources));
+        using var logResponse = await client.GetAsync(
+            $"/v1/diag/logs?date={DateTimeOffset.Now:yyyy-MM-dd}");
+        Assert.Equal(HttpStatusCode.OK, logResponse.StatusCode);
+        var lines = (await logResponse.Content.ReadAsStringAsync()).Split('\n');
+        var end = Assert.Single(lines, line => line.Contains("event=attempt_end") &&
+            line.Contains(scanner.Id));
+        Assert.Contains("attempt=1", end);
+        Assert.Contains("outcome=success", end);
+        Assert.Contains("pageCount=1", end);
+        Assert.Contains("[Information]", end);
+        Assert.Contains("resolvedSource=" + expectedSource, end);
+        Assert.DoesNotContain(lines, line => line.Contains("event=fallback") && line.Contains(scanner.Id));
+        var complete = Assert.Single(lines, line => line.Contains("event=complete") && line.Contains(scanner.Id));
+        Assert.Contains("outcome=success", complete);
+        Assert.Contains("pageCount=1", complete);
+        if (feederAbsent)
+        {
+            var selection = Assert.Single(lines, line => line.Contains("reason=feeder_absent") &&
+                line.Contains(scanner.Id));
+            Assert.Contains("[Information]", selection);
+        }
+    }
+
+    private sealed class FallbackLogAdapter(ScannerDevice scanner, Exception? failure, bool glassFails) : IScanAdapter
     {
         internal List<ScanSource> Sources { get; } = [];
 
@@ -353,12 +397,15 @@ public sealed class DiagnosticsContractTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Sources.Add(source);
-            if (source == ScanSource.Feeder)
+            if (source == ScanSource.Feeder && failure is not null)
                 return Task.FromException<Stream>(new ScannerStageException("acquisition", failure, 0));
             if (glassFails)
                 return Task.FromException<Stream>(new ScannerStageException("acquisition",
                     new InvalidOperationException("WA_R6_PRIVATE", new InvalidOperationException("WA_R6_PRIVATE_INNER")), 0));
-            return Task.FromResult<Stream>(new MemoryStream(DocumentPdfBytes, writable: false));
+            var pdf = new ScannerPdfStream(1);
+            pdf.Write(DocumentPdfBytes);
+            pdf.Position = 0;
+            return Task.FromResult<Stream>(pdf);
         }
     }
 

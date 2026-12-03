@@ -505,7 +505,7 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
                 throw new ScannerStageException("acquisition", new InvalidOperationException("Сканер не вернул ни одной страницы."), 0);
             }
 
-            var pdf = new MemoryStream();
+            var pdf = new ScannerPdfStream(images.Count);
             try
             {
                 var exporter = new PdfExporter(scanningContext);
@@ -653,6 +653,10 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
         CancellationToken cancellationToken)
     {
         var acquired = new List<ProcessedImage>();
+        var pageStarted = 0;
+        void ObservePageStart(object? sender, PageStartEventArgs args) =>
+            Interlocked.Exchange(ref pageStarted, 1);
+        controller.PageStart += ObservePageStart;
         try
         {
             await foreach (var image in controller
@@ -672,8 +676,13 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
             }
 
             if (ScannerStageException.CanWrap(exception))
-                throw new ScannerStageException("acquisition", exception, acquired.Count);
+                throw ScannerStageException.FromCompletedAcquisition(
+                    exception, acquired.Count, Volatile.Read(ref pageStarted) != 0);
             throw;
+        }
+        finally
+        {
+            controller.PageStart -= ObservePageStart;
         }
     }
 

@@ -157,8 +157,12 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
         Naps2ScannerCapabilityMapper.Apply(options, settings);
 
         var images = new List<ProcessedImage>();
+        var pageStarted = 0;
+        void ObservePageStart(object? sender, PageStartEventArgs args) =>
+            Interlocked.Exchange(ref pageStarted, 1);
         try
         {
+            controller.PageStart += ObservePageStart;
             try
             {
                 await foreach (var image in controller.Scan(options, cancellationToken).WithCancellation(cancellationToken))
@@ -172,7 +176,12 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
             }
             catch (Exception exception) when (ScannerStageException.CanWrap(exception))
             {
-                throw new ScannerStageException("acquisition", exception, images.Count);
+                throw ScannerStageException.FromCompletedAcquisition(
+                    exception, images.Count, Volatile.Read(ref pageStarted) != 0);
+            }
+            finally
+            {
+                controller.PageStart -= ObservePageStart;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -186,7 +195,7 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
                 throw new ScannerStageException("acquisition", new InvalidOperationException("Сканер не вернул ни одной страницы."), 0);
             }
 
-            var pdf = new MemoryStream();
+            var pdf = new ScannerPdfStream(images.Count);
             try
             {
                 var exporter = new PdfExporter(scanningContext);

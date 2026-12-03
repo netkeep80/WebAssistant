@@ -33,13 +33,40 @@ internal sealed class ScanCoordinator(
         int? attempt = null;
         int? pageCount = null;
         ScannerDevice? selected = null;
+        var attemptStarted = started;
+        var attemptEnded = false;
 
-        IResult Fail(int status, string code, string title, string detail, string? operation = null)
+        void LogAttemptEnd(string outcome, string? code = null, Exception? exception = null)
         {
-            logger.LogWarning(
-                "scanner.scan outcome=failure code={Code} status={Status} stage={Stage} backend={Backend} scannerId={ScannerId} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt={Attempt} elapsedMs={ElapsedMs:F1}",
+            if (!attempt.HasValue || attemptEnded)
+                return;
+            attemptEnded = true;
+            var cause = exception is ScannerStageException staged ? staged.Cause : exception;
+            var level = outcome == "failure" && code != "scanner_feeder_empty"
+                ? LogLevel.Error : LogLevel.Information;
+            logger.Log(level,
+                "scanner.scan event=attempt_end outcome={Outcome} code={Code} stage={Stage} backend={Backend} scannerId={ScannerId} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt={Attempt} pageCount={PageCount} exceptionType={ExceptionType} hresult={HResult} elapsedMs={ElapsedMs:F1}",
+                outcome, code, stage, backendName, publicScannerId, requestedSourceName,
+                resolvedSource, attempt, pageCount, cause is null ? null : SafeLogText(cause.GetType().Name),
+                cause is null ? null : FormatHResult(cause), Stopwatch.GetElapsedTime(attemptStarted).TotalMilliseconds);
+            var diagnostic = cause?.InnerException;
+            for (var depth = 1; diagnostic is not null && depth < 4; depth++)
+            {
+                logger.Log(level,
+                    "scanner.scan event=inner_failure scannerId={ScannerId} attempt={Attempt} exceptionType={ExceptionType} hresult={HResult} depth={Depth}",
+                    publicScannerId, attempt, SafeLogText(diagnostic.GetType().Name), FormatHResult(diagnostic), depth);
+                diagnostic = diagnostic.InnerException;
+            }
+        }
+
+        IResult Fail(int status, string code, string title, string detail, string? operation = null,
+            Exception? exception = null)
+        {
+            LogAttemptEnd("failure", code, exception);
+            logger.LogError(
+                "scanner.scan event=complete outcome=failure code={Code} status={Status} stage={Stage} backend={Backend} scannerId={ScannerId} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt={Attempt} pageCount={PageCount} elapsedMs={ElapsedMs:F1}",
                 code, status, stage, backendName, publicScannerId, requestedSourceName,
-                resolvedSource, attempt, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                resolvedSource, attempt, pageCount, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             var fields = new Dictionary<string, object?> { ["code"] = code, ["stage"] = stage };
             if (operationId is not null) fields["operationId"] = operationId;
             if (operation is not null) fields["operation"] = operation;
@@ -209,13 +236,24 @@ internal sealed class ScanCoordinator(
             }
 
             var safeScannerId = publicScannerId;
+            if (requestedSource == RequestedScanSource.Auto && source == ScanSource.Glass &&
+                selected.SupportsFeeder && selected.FeederPaperState == FeederPaperState.Absent)
+            {
+                logger.LogInformation(
+                    "scanner.scan event=source_selection reason=feeder_absent scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} resolvedSource={ResolvedSource}",
+                    safeScannerId, backendName, requestedSourceName, source);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             resolvedSource = source;
             attempt = 1;
             stage = "scan_adapter";
             void LogAttempt()
             {
+                attemptStarted = Stopwatch.GetTimestamp();
+                attemptEnded = false;
                 logger.LogInformation(
-                    "Начало сканирования scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} source={ScanSource} attempt={Attempt} capabilityState={CapabilityState} dpi={Dpi} colorMode={ColorMode} paperSize={PaperSize}",
+                    "Начало сканирования event=attempt_start scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} source={ScanSource} attempt={Attempt} capabilityState={CapabilityState} dpi={Dpi} colorMode={ColorMode} paperSize={PaperSize}",
                     safeScannerId, backendName, requestedSourceName, resolvedSource, attempt,
                     selected.CapabilityState.ToString().ToLowerInvariant(),
                     effectiveSettings.Dpi, effectiveSettings.ColorMode, effectiveSettings.PaperSize);
@@ -225,6 +263,7 @@ internal sealed class ScanCoordinator(
             Stream pdf;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 pdf = await adapter.ScanAsync(
                     selected.Id, source, effectiveSettings, cancellationToken);
             }
@@ -234,19 +273,30 @@ internal sealed class ScanCoordinator(
                 selected.SupportsFlatbed &&
                 ScannerFailure.AllowsFallback(exception, selected))
             {
-                var cause = exception is ScannerStageException staged ? staged.Cause : exception;
+                // AllowsFallback требует завершившийся acquisition и доказанный ноль страниц.
+                var staged = (ScannerStageException)exception;
+                stage = staged.Stage;
+                pageCount = staged.PageCount;
+                var failure = ScannerFailure.Classify(exception);
+                LogAttemptEnd("failure", failure.Code, exception);
+                cancellationToken.ThrowIfCancellationRequested();
                 logger.LogInformation(
-                    "scanner.scan outcome=fallback scannerId={ScannerId} backend={Backend} attempt=1 source=Feeder exceptionType={ExceptionType} hresult={HResult}",
-                    safeScannerId, backendName, cause.GetType().Name, FormatHResult(cause));
+                    "scanner.scan event=fallback outcome=fallback code={Code} stage={Stage} scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt=1 nextSource=Glass pageCount={PageCount} elapsedMs={ElapsedMs:F1}",
+                    failure.Code, stage, safeScannerId, backendName, requestedSourceName,
+                    resolvedSource, pageCount, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                cancellationToken.ThrowIfCancellationRequested();
                 resolvedSource = ScanSource.Glass;
                 attempt = 2;
-                cancellationToken.ThrowIfCancellationRequested();
+                pageCount = null;
+                stage = "scan_adapter";
                 LogAttempt();
+                cancellationToken.ThrowIfCancellationRequested();
                 pdf = await adapter.ScanAsync(
                     selected.Id, ScanSource.Glass, effectiveSettings, cancellationToken);
             }
 
             stage = "pdf_handoff";
+            pageCount = (pdf as ScannerPdfStream)?.PageCount;
             if (!pdf.CanRead || (pdf.CanSeek && pdf.Length == 0))
             {
                 await pdf.DisposeAsync();
@@ -255,8 +305,11 @@ internal sealed class ScanCoordinator(
                     "Не получен читаемый PDF. Повторите операцию.");
             }
 
-            logger.LogInformation("Сканирование успешно завершено scannerId={ScannerId} source={Source} attempt={Attempt} elapsedMs={ElapsedMs:F1}",
-                safeScannerId, resolvedSource, attempt, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            LogAttemptEnd("success");
+            logger.LogInformation(
+                "Сканирование успешно завершено event=complete outcome=success scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt={Attempt} stage={Stage} pageCount={PageCount} elapsedMs={ElapsedMs:F1}",
+                safeScannerId, backendName, requestedSourceName, resolvedSource, attempt, stage, pageCount,
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Results.Stream(pdf, contentType: "application/pdf");
         }
         catch (ScannerOperationTimeoutException exception)
@@ -270,7 +323,7 @@ internal sealed class ScanCoordinator(
             stage = OperationName(exception.Operation);
             return Fail(StatusCodes.Status504GatewayTimeout, "scanner_operation_timeout",
                 "Превышено время ожидания операции со сканером",
-                "Дождитесь готовности устройства и повторите запрос.", stage);
+                "Дождитесь готовности устройства и повторите запрос.", stage, exception);
         }
         catch (ScannerWorkerRecoveryException exception)
         {
@@ -283,7 +336,7 @@ internal sealed class ScanCoordinator(
             stage = OperationName(exception.Operation);
             return Fail(StatusCodes.Status503ServiceUnavailable, "scanner_worker_recovery_failed",
                 "Не удалось восстановить подсистему сканирования",
-                "Передайте идентификатор операции специалисту.", stage);
+                "Передайте идентификатор операции специалисту.", stage, exception);
         }
 
         catch (ScannerBackendUnavailableException exception)
@@ -297,13 +350,15 @@ internal sealed class ScanCoordinator(
                 FormatHResult(diagnosticException));
             stage = "discovery";
             return Fail(StatusCodes.Status503ServiceUnavailable, "scanner_backend_unavailable",
-                "Подсистема сканера недоступна", "Проверьте доступность устройства и его подсистемы.");
+                "Подсистема сканера недоступна", "Проверьте доступность устройства и его подсистемы.", exception: exception);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning(
-                "Сканирование отменено scannerId={ScannerId}",
-                selected is null ? null : SafeLogText(selected.Id));
+            LogAttemptEnd("cancelled");
+            logger.LogInformation(
+                "Сканирование отменено event=complete outcome=cancelled scannerId={ScannerId} backend={Backend} requestedSource={RequestedSource} resolvedSource={ResolvedSource} attempt={Attempt} stage={Stage} pageCount={PageCount} elapsedMs={ElapsedMs:F1}",
+                publicScannerId, backendName, requestedSourceName, resolvedSource, attempt, stage, pageCount,
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             throw;
         }
         catch (Exception exception)
@@ -316,17 +371,22 @@ internal sealed class ScanCoordinator(
                 cause = staged.Cause;
                 logger.LogWarning("scanner.scan stage={Stage} pageCount={PageCount}", stage, pageCount);
             }
-            // Не использовать Message, StackTrace или произвольные поля исключения.
-            Exception? diagnostic = cause;
-            for (var depth = 0; diagnostic is not null && depth < 4; depth++)
+            // До выбора источника попытки ещё нет. Сохраняем безопасную диагностику
+            // отдельно, не приписывая ошибку acquisition или конкретному источнику.
+            if (!attempt.HasValue)
             {
-                logger.LogError(
-                    "Ошибка сканирования scannerId={ScannerId} exceptionType={ExceptionType} hresult={HResult} depth={Depth}",
-                    publicScannerId, SafeLogText(diagnostic.GetType().Name), FormatHResult(diagnostic), depth);
-                diagnostic = diagnostic.InnerException;
+                Exception? diagnostic = cause;
+                for (var depth = 0; diagnostic is not null && depth < 4; depth++)
+                {
+                    logger.LogError(
+                        "Ошибка сканирования scannerId={ScannerId} exceptionType={ExceptionType} hresult={HResult} depth={Depth}",
+                        publicScannerId, SafeLogText(diagnostic.GetType().Name), FormatHResult(diagnostic), depth);
+                    diagnostic = diagnostic.InnerException;
+                }
             }
             var failure = ScannerFailure.Classify(exception);
-            return Fail(StatusCodes.Status502BadGateway, failure.Code, failure.Title, failure.Detail);
+            return Fail(StatusCodes.Status502BadGateway, failure.Code, failure.Title, failure.Detail,
+                exception: exception);
         }
         finally
         {

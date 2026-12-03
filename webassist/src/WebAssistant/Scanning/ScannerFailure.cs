@@ -18,6 +18,16 @@ internal sealed class ScannerStageException(
         exception is not (OperationCanceledException or ScannerOperationTimeoutException
             or ScannerWorkerRecoveryException or ScannerBackendUnavailableException or ScannerStageException);
 
+    // Событие PageStart не доказывает получение страницы, но исключает доказанный
+    // ноль для технического отказа: SDK может ещё не передать готовое изображение.
+    // Явный empty outcome сохраняет прежнюю типизированную семантику.
+    internal static ScannerStageException FromCompletedAcquisition(
+        Exception cause, int yieldedPages, bool pageStarted) =>
+        new("acquisition", cause,
+            yieldedPages == 0 && pageStarted &&
+            cause is not (DeviceFeederEmptyException or ScannerFeederEmptyException)
+                ? null : yieldedPages);
+
     internal static async Task<T> RunAsync<T>(string stage, Func<Task<T>> action)
     {
         try
@@ -77,21 +87,18 @@ internal sealed record ScannerFailure(string Code, string Title, string Detail)
         };
     }
 
-    // Не расширять прежний список оснований Auto. Если стадия известна,
-    // повтор допустим только до первой полученной страницы на границе acquisition.
+    // Только завершившаяся граница acquisition с доказанным нулём страниц.
+    // Причина отказа и разрешение альтернативного источника — разные решения.
     internal static bool AllowsFallback(Exception exception, ScannerDevice scanner)
     {
-        if (exception is ScannerStageException staged)
-        {
-            if (staged.Stage != "acquisition" || staged.PageCount != 0)
-                return false;
-            exception = staged.Cause;
-        }
+        if (exception is not ScannerStageException { Stage: "acquisition", PageCount: 0 } staged)
+            return false;
 
-        return exception switch
+        return staged.Cause switch
         {
             ScannerFeederEmptyException => scanner.Backend == ScannerBackend.Sane,
-            DeviceFeederEmptyException => true,
+            DeviceFeederEmptyException or DeviceCommunicationException or
+                DevicePaperJamException or DeviceCoverOpenException or NoFeederSupportException => true,
             DeviceOfflineException => scanner.Backend == ScannerBackend.Sane &&
                 scanner.FeederPaperState == FeederPaperState.Unknown,
             _ => false
