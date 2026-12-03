@@ -810,6 +810,56 @@ public sealed class HttpScanContractTests
     }
 
     [Theory]
+    [InlineData("twain", "communication", "scanner_device_communication_failed")]
+    [InlineData("twain", "jam", "scanner_paper_jam")]
+    [InlineData("twain", "cover", "scanner_cover_open")]
+    [InlineData("twain", "no_feeder", "scanner_mode_unsupported")]
+    [InlineData("sane", "communication", "scanner_device_communication_failed")]
+    [InlineData("wia", "communication", "scanner_device_communication_failed")]
+    public async Task Scan_AutoUsesBackendSpecificZeroPageEvidence(
+        string backendName, string failure, string expectedCode)
+    {
+        var backend = Enum.Parse<ScannerBackend>(backendName, ignoreCase: true);
+        var scanner = CreateScanner(backend, "r61-delivery-gap", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true, paperState: FeederPaperState.Unknown);
+        var sources = new List<ScanSource>();
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, source, _) =>
+            {
+                sources.Add(source);
+                return source == ScanSource.Feeder
+                    ? Task.FromException<Stream>(ScannerStageException.FromCompletedAcquisition(
+                        R6Failure(failure), 0, false, backend))
+                    : Task.FromResult<Stream>(new MemoryStream(PdfBytes, writable: false));
+            });
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+
+        using var response = await PostScanAsync(client, new { scannerId = scanner.Id, source = "auto" });
+        if (backend == ScannerBackend.Twain)
+        {
+            Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+            Assert.Equal(ScanSource.Feeder, Assert.Single(sources));
+            Assert.Equal(1, adapter.ScanCalls);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(expectedCode, json.RootElement.GetProperty("code").GetString());
+            Assert.Equal("acquisition", json.RootElement.GetProperty("stage").GetString());
+            Assert.Equal("feeder", json.RootElement.GetProperty("resolvedSource").GetString());
+            Assert.Equal(1, json.RootElement.GetProperty("attempt").GetInt32());
+            Assert.False(json.RootElement.TryGetProperty("pageCount", out _));
+            Assert.Matches("^[0-9a-f]{32}$", json.RootElement.GetProperty("operationId").GetString()!);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(PdfBytes, await response.Content.ReadAsByteArrayAsync());
+            Assert.Equal(new[] { ScanSource.Feeder, ScanSource.Glass }, sources);
+            Assert.Equal(2, adapter.ScanCalls);
+        }
+    }
+
+    [Theory]
     [InlineData("recovery", 503, "scanner_worker_recovery_failed")]
     [InlineData("timeout", 504, "scanner_operation_timeout")]
     public async Task Scan_AutoDoesNotRetryUnconfirmedWorkerCompletion(

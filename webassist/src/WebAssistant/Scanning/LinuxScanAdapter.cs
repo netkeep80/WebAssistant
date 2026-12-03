@@ -177,7 +177,7 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
             catch (Exception exception) when (ScannerStageException.CanWrap(exception))
             {
                 throw ScannerStageException.FromCompletedAcquisition(
-                    exception, images.Count, Volatile.Read(ref pageStarted) != 0);
+                    exception, images.Count, Volatile.Read(ref pageStarted) != 0, ScannerBackend.Sane);
             }
             finally
             {

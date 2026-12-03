@@ -464,8 +464,8 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
                         ScannerOperationKind.Acquisition,
                         ScannerOperationDeadlines.Acquisition,
                         cancellationToken,
-                        () => AcquireImagesAsync(options, cancellationToken))
-                    : await AcquireImagesAsync(options, cancellationToken);
+                        () => AcquireImagesAsync(options, backend, cancellationToken))
+                    : await AcquireImagesAsync(options, backend, cancellationToken);
                 images.AddRange(acquiredImages);
 
                 acquisitionStopwatch.Stop();
@@ -650,6 +650,7 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
 
     private async Task<List<ProcessedImage>> AcquireImagesAsync(
         ScanOptions options,
+        ScannerBackend backend,
         CancellationToken cancellationToken)
     {
         var acquired = new List<ProcessedImage>();
@@ -677,7 +678,7 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
 
             if (ScannerStageException.CanWrap(exception))
                 throw ScannerStageException.FromCompletedAcquisition(
-                    exception, acquired.Count, Volatile.Read(ref pageStarted) != 0);
+                    exception, acquired.Count, Volatile.Read(ref pageStarted) != 0, backend);
             throw;
         }
         finally

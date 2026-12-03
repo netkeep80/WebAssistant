@@ -53,7 +53,49 @@ public sealed class ScannerFailureTests
         var scanner = new ScannerDevice(
             ScannerIdentity.Create(ScannerBackend.Sane, "r6-page-evidence"), "Сканер",
             SupportsFeeder: true, FeederPaperState: FeederPaperState.Unknown);
-        var staged = ScannerStageException.FromCompletedAcquisition(cause, yieldedPages, pageStarted);
+        var staged = ScannerStageException.FromCompletedAcquisition(cause, yieldedPages, pageStarted, ScannerBackend.Sane);
+        Assert.Equal("acquisition", staged.Stage);
+        Assert.Same(cause, staged.Cause);
+        Assert.Equal(expectedCount, staged.PageCount);
+        Assert.Equal(fallback, ScannerFailure.AllowsFallback(staged, scanner));
+    }
+
+    [Theory]
+    [InlineData("twain", "communication", 0, false, null, false)]
+    [InlineData("twain", "communication", 0, true, null, false)]
+    [InlineData("twain", "jam", 0, false, null, false)]
+    [InlineData("twain", "jam", 0, true, null, false)]
+    [InlineData("twain", "cover", 0, false, null, false)]
+    [InlineData("twain", "cover", 0, true, null, false)]
+    [InlineData("twain", "no_feeder", 0, false, null, false)]
+    [InlineData("twain", "no_feeder", 0, true, null, false)]
+    [InlineData("twain", "communication", 1, false, 1, false)]
+    [InlineData("twain", "communication", 1, true, 1, false)]
+    [InlineData("twain", "empty", 0, false, 0, true)]
+    [InlineData("twain", "empty", 0, true, 0, true)]
+    [InlineData("twain", "empty", 1, false, 1, false)]
+    [InlineData("wia", "communication", 0, false, 0, true)]
+    [InlineData("wia", "communication", 0, true, null, false)]
+    [InlineData("sane", "communication", 0, false, 0, true)]
+    public void AcquisitionEvidenceAccountsForTwainPageStartDeliveryGap(
+        string backendName, string failure, int yieldedPages, bool pageStarted,
+        int? expectedCount, bool fallback)
+    {
+        var backend = Enum.Parse<ScannerBackend>(backendName, ignoreCase: true);
+        Exception cause = failure switch
+        {
+            "empty" => new DeviceFeederEmptyException(),
+            "jam" => new DevicePaperJamException(),
+            "cover" => new DeviceCoverOpenException(),
+            "no_feeder" => new NoFeederSupportException(),
+            _ => new DeviceCommunicationException()
+        };
+        var scanner = new ScannerDevice(
+            ScannerIdentity.Create(backend, "r61-page-evidence"), "Сканер",
+            backend, SupportsFlatbed: true, SupportsFeeder: true,
+            FeederPaperState: FeederPaperState.Unknown);
+        var staged = ScannerStageException.FromCompletedAcquisition(
+            cause, yieldedPages, pageStarted, backend);
         Assert.Equal("acquisition", staged.Stage);
         Assert.Same(cause, staged.Cause);
         Assert.Equal(expectedCount, staged.PageCount);

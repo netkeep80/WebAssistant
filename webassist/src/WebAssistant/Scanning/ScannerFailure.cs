@@ -18,13 +18,14 @@ internal sealed class ScannerStageException(
         exception is not (OperationCanceledException or ScannerOperationTimeoutException
             or ScannerWorkerRecoveryException or ScannerBackendUnavailableException or ScannerStageException);
 
-    // Событие PageStart не доказывает получение страницы, но исключает доказанный
-    // ноль для технического отказа: SDK может ещё не передать готовое изображение.
-    // Явный empty outcome сохраняет прежнюю типизированную семантику.
+    // PageStart исключает доказанный ноль при техническом отказе.
+    // В закреплённом TWAIN SDK событие TransferReady может потеряться
+    // без прекращения передачи, поэтому отсутствие PageStart не доказывает ноль.
+    // Явный типизированный empty сохраняет прежнюю семантику.
     internal static ScannerStageException FromCompletedAcquisition(
-        Exception cause, int yieldedPages, bool pageStarted) =>
+        Exception cause, int yieldedPages, bool pageStarted, ScannerBackend backend) =>
         new("acquisition", cause,
-            yieldedPages == 0 && pageStarted &&
+            yieldedPages == 0 && (pageStarted || backend == ScannerBackend.Twain) &&
             cause is not (DeviceFeederEmptyException or ScannerFeederEmptyException)
                 ? null : yieldedPages);
 
