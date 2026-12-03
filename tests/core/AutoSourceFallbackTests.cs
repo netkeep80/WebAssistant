@@ -112,7 +112,7 @@ public sealed class AutoSourceFallbackTests
             sources.Add(source);
 
             return source == ScanSource.Feeder
-                ? Task.FromException<Stream>(new DeviceFeederEmptyException())
+                ? Task.FromException<Stream>(new ScannerStageException("acquisition", new DeviceFeederEmptyException(), 0))
                 : Task.FromResult<Stream>(new MemoryStream(PdfBytes, writable: false));
         }
     }

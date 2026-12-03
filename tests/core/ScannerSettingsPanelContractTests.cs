@@ -299,6 +299,123 @@ public sealed class ScannerSettingsPanelContractTests
         });
     }
 
+    [Fact]
+    public async Task Browser_RendersSafeScanProblemAndDiscardsLateProblemBody()
+    {
+        await RunPanelScenarioAsync(async (page, baseUrl) =>
+        {
+            await page.AddInitScriptAsync("""
+                const originalFetch=window.fetch.bind(window);
+                window.fetch=async(...args)=>{
+                  const response=await originalFetch(...args);
+                  if(response.headers.get("X-Test-Hold")==="1"){
+                    const json=response.json.bind(response);
+                    response.json=async()=>{
+                      const body=await json();
+                      await new Promise(resolve=>{window.__releaseScanProblem=resolve;window.__scanProblemHeld=true});
+                      return body;
+                    };
+                  }
+                  return response;
+                };
+                """);
+            var scanCalls = 0;
+            await page.RouteAsync("**/v1/**", async route =>
+            {
+                var path = new Uri(route.Request.Url).AbsolutePath;
+                switch (path)
+                {
+                    case "/v1/diag/info":
+                        await FulfillJsonAsync(route, """{"version":"test","os":"test","listenUrl":"http://127.0.0.1","apiVersion":"v1","scanState":"idle"}""");
+                        return;
+                    case "/v1/scanner-settings/schema":
+                        await FulfillJsonAsync(route, """{"fields":{"dpi":{"title":"DPI","type":"integer"}}}""");
+                        return;
+                    case "/v1/scanners":
+                        await FulfillJsonAsync(route, """{"scanners":[{"scannerId":"scanner-a","name":"Scanner A","backend":"sane"},{"scannerId":"scanner-b","name":"Scanner B","backend":"twain"}],"warnings":[]}""");
+                        return;
+                    case "/v1/scanners/scanner-a/settings":
+                        await FulfillJsonAsync(route, Projection("scanner-a", "flatbed", "flatbed"));
+                        return;
+                    case "/v1/scanners/scanner-b/settings":
+                        await FulfillJsonAsync(route, Projection("scanner-b", "feeder", "feeder"));
+                        return;
+                    case "/v1/scan":
+                        scanCalls++;
+                        if (scanCalls == 1)
+                        {
+                            await FulfillJsonAsync(route, """
+                                {"title":"Ошибка обмена <img id='scan-injected'>","detail":"Проверьте соединение.","code":"scanner_device_communication_failed","operationId":"0123456789abcdef0123456789abcdef","stage":"acquisition","backend":"sane","resolvedSource":"feeder","attempt":1,"pageCount":0,"private":"WA_PRIVATE_FIELD"}
+                                """, 502);
+                        }
+                        else if (scanCalls == 2)
+                            await FulfillJsonAsync(route, """{"title":"legacy failure"}""", 502);
+                        else if (scanCalls == 3)
+                            await route.FulfillAsync(new RouteFulfillOptions { Status = 503, ContentType = "text/plain", Body = "WA_RAW_BODY" });
+                        else if (scanCalls == 4)
+                            await route.AbortAsync();
+                        else if (scanCalls == 5)
+                            await FulfillJsonAsync(route, """{"title":"Новый исход","detail":"Обратитесь в поддержку.","code":"scanner_future_code","operationId":"0123456789abcdef0123456789abcdef"}""", 502);
+                        else
+                            await route.FulfillAsync(new RouteFulfillOptions
+                            {
+                                Status = 502,
+                                ContentType = "application/json",
+                                Headers = new Dictionary<string, string> { ["X-Test-Hold"] = "1" },
+                                Body = """{"title":"WA_STALE_PROBLEM","code":"scanner_unknown_failure","stage":"scan_adapter"}"""
+                            });
+                        return;
+                    default:
+                        await route.AbortAsync();
+                        return;
+                }
+            });
+            await page.GotoAsync(baseUrl + "/");
+            await page.WaitForFunctionAsync("!document.getElementById('scanner-select').disabled");
+            await page.SelectOptionAsync("#scanner-select", "scanner-a");
+            await page.ClickAsync("#scanner-capabilities");
+            async Task ScanAndWait(string text)
+            {
+                await page.WaitForFunctionAsync("!document.getElementById('scan-button').disabled");
+                await page.ClickAsync("#scan-button");
+                await page.WaitForFunctionAsync("text => document.getElementById('scan-status').textContent.includes(text)", text);
+            }
+            await ScanAndWait("Ошибка обмена");
+            Assert.Contains("<img id='scan-injected'>", await page.Locator("#scan-status").TextContentAsync());
+            Assert.Equal(0, await page.Locator("#scan-injected").CountAsync());
+            Assert.Contains("Проверьте соединение.", await page.Locator("#scan-advice").TextContentAsync());
+            Assert.True(await page.Locator("#scan-error-details").IsVisibleAsync());
+            var details = await page.Locator("#scan-error-technical").TextContentAsync();
+            Assert.Contains("scanner_device_communication_failed", details);
+            Assert.Contains("0123456789abcdef0123456789abcdef", details);
+            Assert.Contains("acquisition", details);
+            Assert.Contains("HTTP: 502", details);
+            Assert.DoesNotContain("WA_PRIVATE_FIELD", details);
+            Assert.True(await page.Locator("#pdf-result").IsHiddenAsync());
+
+            await ScanAndWait("Ошибка: legacy failure");
+            await ScanAndWait("HTTP 503");
+            Assert.DoesNotContain("WA_RAW_BODY", await page.Locator("#scan-status").TextContentAsync());
+            await ScanAndWait("не удалось выполнить запрос");
+            Assert.True(await page.Locator("#scan-error-details").IsHiddenAsync());
+            await ScanAndWait("Новый исход");
+            Assert.Contains("scanner_future_code", await page.Locator("#scan-error-technical").TextContentAsync());
+
+            await page.WaitForFunctionAsync("!document.getElementById('scan-button').disabled");
+            await page.ClickAsync("#scan-button");
+            await page.WaitForFunctionAsync("window.__scanProblemHeld===true");
+            await page.SelectOptionAsync("#scanner-select", "scanner-b");
+            await page.ClickAsync("#scanner-capabilities");
+            await page.WaitForFunctionAsync("document.getElementById('scanner-mode').value==='feeder'");
+            await page.EvaluateAsync("() => window.__releaseScanProblem()");
+            await page.EvaluateAsync("() => new Promise(resolve => setTimeout(resolve, 0))");
+            await page.EvaluateAsync("() => new Promise(resolve => setTimeout(resolve, 0))");
+            Assert.True(await page.Locator("#scan-error-details").IsHiddenAsync());
+            Assert.Equal(string.Empty, (await page.Locator("#scan-status").TextContentAsync())?.Trim());
+            Assert.True(await page.Locator("#pdf-result").IsHiddenAsync());
+        });
+    }
+
     private static string Projection(string scannerId, string mode, string source) =>
         JsonSerializer.Serialize(new
         {

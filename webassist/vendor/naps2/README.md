@@ -27,7 +27,7 @@ WebAssistant хранит принадлежащие репозиторию па
 - worker self-report TWAIN runtime через служебные строки `WA_DIAG|` в stderr;
 - фиксация requested/resolved/effective DSM;
 - фиксация реально загруженных `twaindsm.dll`, legacy `twain_32.dll` и vendor DS modules непосредственно из worker-процесса;
-- для доступных модулей фиксируются path, version и SHA-256;
+- во внутреннем отчёте SDK для доступных модулей фиксируются path, version и SHA-256; продукт не передаёт сырой отчёт в суточный журнал;
 - `GetCaps` разбит на наблюдаемые native boundaries `dsOpen`, `feederSetFalse`, `feederGetFalse`, `flatbedCaps`, `feederSetTrue`, `feederGetTrue`, `feederCaps`, `duplex`, `metadata`.
 
 Worker self-report нужен в том числе для x86 TWAIN worker: 64-битный host-side `Process.Modules` не считается достаточным доказательством фактически загруженного DSM/DS в 32-битном процессе.
@@ -86,6 +86,6 @@ SDK и worker собираются из одного exact checkout и одно�
 
 Диагностика `#241` сделала lifecycle и native TWAIN boundary наблюдаемыми. Поколение `.8` добавляет механизм `#240`: WebAssistant получает causal lease именно того out-of-process worker, который выдан операции, и может немедленно завершить этот worker при deadline или client cancellation, не затрагивая другие worker.
 
-Технические события не содержат PDF bytes, Base64, raster/document contents или secrets. Worker self-report ограничен runtime identity, lifecycle, DSM/DS metadata и именованными native stages.
+WebAssistant пропускает в суточный журнал только известные структурированные события жизненного цикла worker и проверенную проекцию отчёта TWAIN: PID, архитектуру, известные стадии, DSM, допустимое имя файла, числовую версию и SHA-256. Пути модулей, непроверенные поля, произвольные сообщения, исключения и области журналирования SDK отбрасываются; содержимое документов не публикуется. Идентификатор операции сохраняется у событий фактического получения worker, но не у асинхронного отчёта, освобождения и завершения: контекст чтения stderr может принадлежать другой операции. Для этих событий сохраняется идентичность worker; причинная связь допустима только при однозначном сопоставлении с фактической выдачей. Исходный SDK и формат его внутреннего отчёта не изменены.
 
-Source alignment и observability сами по себе не считаются доказательством исправления физического Canon/Samsung TWAIN hang/crash. Для принятия требуется отдельный физический прогон с одним встроенным Debug trace, который позволяет без PowerShell/cmd установить exact `operationId → workerPid → DSM/DS → последний native stage → release/exit`.
+Source alignment и observability сами по себе не считаются доказательством исправления физического Canon/Samsung TWAIN hang/crash. Для принятия требуется отдельный физический прогон с одним встроенным Debug trace, который позволяет установить `operationId → workerPid` по фактической выдаче и сопоставить отчёт DSM/DS, последнюю стадию и освобождение/выход по идентичности worker, если связь однозначна.

@@ -79,7 +79,7 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
         }
 
         var device = matches[0];
-        var caps = await controller.GetCaps(device, cancellationToken);
+        var caps = await ScannerStageException.RunAsync("capabilities", () => controller.GetCaps(device, cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
         var paperSourceCaps = caps.PaperSourceCaps;
         return new ScannerDevice(
@@ -137,9 +137,16 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
         }
 
         var device = matches[0];
-        var caps = await controller.GetCaps(device, cancellationToken);
+        var caps = await ScannerStageException.RunAsync("capabilities", () => controller.GetCaps(device, cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureSourceSupported(caps.PaperSourceCaps, source);
+        try
+        {
+            EnsureSourceSupported(caps.PaperSourceCaps, source);
+        }
+        catch (Exception exception) when (ScannerStageException.CanWrap(exception))
+        {
+            throw new ScannerStageException("validation", exception);
+        }
 
         var options = new ScanOptions
         {
@@ -150,8 +157,12 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
         Naps2ScannerCapabilityMapper.Apply(options, settings);
 
         var images = new List<ProcessedImage>();
+        var pageStarted = 0;
+        void ObservePageStart(object? sender, PageStartEventArgs args) =>
+            Interlocked.Exchange(ref pageStarted, 1);
         try
         {
+            controller.PageStart += ObservePageStart;
             try
             {
                 await foreach (var image in controller.Scan(options, cancellationToken).WithCancellation(cancellationToken))
@@ -159,9 +170,18 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
                     images.Add(image);
                 }
             }
-            catch (DeviceFeederEmptyException exception) when (source == ScanSource.Feeder)
+            catch (DeviceFeederEmptyException exception) when (source == ScanSource.Feeder && images.Count == 0)
             {
-                throw new ScannerFeederEmptyException(exception);
+                throw new ScannerStageException("acquisition", new ScannerFeederEmptyException(exception), 0);
+            }
+            catch (Exception exception) when (ScannerStageException.CanWrap(exception))
+            {
+                throw ScannerStageException.FromCompletedAcquisition(
+                    exception, images.Count, Volatile.Read(ref pageStarted) != 0, ScannerBackend.Sane);
+            }
+            finally
+            {
+                controller.PageStart -= ObservePageStart;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -169,13 +189,13 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
             {
                 if (source == ScanSource.Feeder)
                 {
-                    throw new ScannerFeederEmptyException();
+                    throw new ScannerStageException("acquisition", new ScannerFeederEmptyException(), 0);
                 }
 
-                throw new InvalidOperationException("Сканер не вернул ни одной страницы.");
+                throw new ScannerStageException("acquisition", new InvalidOperationException("Сканер не вернул ни одной страницы."), 0);
             }
 
-            var pdf = new MemoryStream();
+            var pdf = new ScannerPdfStream(images.Count);
             try
             {
                 var exporter = new PdfExporter(scanningContext);
@@ -201,9 +221,11 @@ internal sealed class LinuxScanAdapter : IScanAdapter, IDisposable
                 pdf.Position = 0;
                 return pdf;
             }
-            catch
+            catch (Exception exception)
             {
                 pdf.Dispose();
+                if (ScannerStageException.CanWrap(exception))
+                    throw new ScannerStageException("pdf_generation", exception, images.Count);
                 throw;
             }
         }

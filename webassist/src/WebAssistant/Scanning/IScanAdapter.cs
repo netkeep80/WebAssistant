@@ -43,3 +43,10 @@ internal interface IScanAdapter
         CancellationToken cancellationToken = default) =>
         ScanAsync(scannerId, source, cancellationToken);
 }
+
+// Внутренние метаданные готового PDF; HTTP по-прежнему передаёт исходные байты Stream.
+internal sealed class ScannerPdfStream(int pageCount) : MemoryStream
+{
+    internal int PageCount { get; } = pageCount > 0
+        ? pageCount : throw new ArgumentOutOfRangeException(nameof(pageCount));
+}

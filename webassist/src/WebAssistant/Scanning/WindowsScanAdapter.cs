@@ -5,6 +5,7 @@ using NAPS2.Images;
 using NAPS2.Images.Gdi;
 using NAPS2.Pdf;
 using NAPS2.Scan;
+using WebAssistant.Logging;
 
 #pragma warning disable CA2252
 
@@ -29,7 +30,7 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
         scanningContext = new ScanningContext(new GdiImageContext());
         if (logger is not null)
         {
-            scanningContext.Logger = logger;
+            scanningContext.Logger = new SafeScannerSdkLogger(logger);
         }
         scanningContext.SetUpWin32Worker();
         scanningContext.WorkerLeaseAcquired = lease =>
@@ -463,8 +464,8 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
                         ScannerOperationKind.Acquisition,
                         ScannerOperationDeadlines.Acquisition,
                         cancellationToken,
-                        () => AcquireImagesAsync(options, cancellationToken))
-                    : await AcquireImagesAsync(options, cancellationToken);
+                        () => AcquireImagesAsync(options, backend, cancellationToken))
+                    : await AcquireImagesAsync(options, backend, cancellationToken);
                 images.AddRange(acquiredImages);
 
                 acquisitionStopwatch.Stop();
@@ -501,10 +502,10 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (images.Count == 0)
             {
-                throw new InvalidOperationException("Сканер не вернул ни одной страницы.");
+                throw new ScannerStageException("acquisition", new InvalidOperationException("Сканер не вернул ни одной страницы."), 0);
             }
 
-            var pdf = new MemoryStream();
+            var pdf = new ScannerPdfStream(images.Count);
             try
             {
                 var exporter = new PdfExporter(scanningContext);
@@ -560,9 +561,11 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
                 pdf.Position = 0;
                 return pdf;
             }
-            catch
+            catch (Exception exception)
             {
                 pdf.Dispose();
+                if (ScannerStageException.CanWrap(exception))
+                    throw new ScannerStageException("pdf_generation", exception, images.Count);
                 throw;
             }
         }
@@ -647,9 +650,14 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
 
     private async Task<List<ProcessedImage>> AcquireImagesAsync(
         ScanOptions options,
+        ScannerBackend backend,
         CancellationToken cancellationToken)
     {
         var acquired = new List<ProcessedImage>();
+        var pageStarted = 0;
+        void ObservePageStart(object? sender, PageStartEventArgs args) =>
+            Interlocked.Exchange(ref pageStarted, 1);
+        controller.PageStart += ObservePageStart;
         try
         {
             await foreach (var image in controller
@@ -661,14 +669,21 @@ internal sealed class WindowsScanAdapter : IScanAdapter, IDisposable
 
             return acquired;
         }
-        catch
+        catch (Exception exception)
         {
             foreach (var image in acquired)
             {
                 image.Dispose();
             }
 
+            if (ScannerStageException.CanWrap(exception))
+                throw ScannerStageException.FromCompletedAcquisition(
+                    exception, acquired.Count, Volatile.Read(ref pageStarted) != 0, backend);
             throw;
+        }
+        finally
+        {
+            controller.PageStart -= ObservePageStart;
         }
     }
 

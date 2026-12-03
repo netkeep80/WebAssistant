@@ -76,7 +76,6 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
                         process.Id,
                         parentPid,
                         executable.Architecture,
-                        executable.FilePath,
                         executable.FileVersion,
                         executable.ProductVersion,
                         executable.Size,
@@ -128,7 +127,6 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
             return new RuntimeComponentIdentity(
                 name,
                 Available: false,
-                FilePath: path,
                 FileVersion: null,
                 ProductVersion: null,
                 AssemblyVersion: null,
@@ -141,7 +139,6 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
         return new RuntimeComponentIdentity(
             name,
             Available: true,
-            file.FilePath,
             file.FileVersion,
             file.ProductVersion,
             file.AssemblyVersion,
@@ -193,9 +190,8 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
             .ToLowerInvariant();
 
         return new RuntimeFileFingerprint(
-            Path.GetFullPath(path),
-            NullIfWhiteSpace(version.FileVersion),
-            NullIfWhiteSpace(version.ProductVersion),
+            SafeVersion(version.FileVersion),
+            SafeVersion(version.ProductVersion),
             assemblyVersion,
             info.Length,
             sha256,
@@ -229,7 +225,6 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
                 var file = CaptureFile(path);
                 modules.Add(new RuntimeModuleIdentity(
                     module.ModuleName,
-                    file.FilePath,
                     file.FileVersion,
                     file.ProductVersion,
                     file.Size,
@@ -254,17 +249,9 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
 
     private static RuntimeProcessIdentity CaptureCurrentProcess()
     {
-        var executablePath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(executablePath))
-        {
-            using var process = Process.GetCurrentProcess();
-            executablePath = process.MainModule?.FileName;
-        }
-
         return new RuntimeProcessIdentity(
             Environment.ProcessId,
             NormalizeArchitecture(RuntimeInformation.ProcessArchitecture),
-            executablePath ?? "unknown",
             RuntimeInformation.FrameworkDescription);
     }
 
@@ -413,8 +400,14 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
             StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? NullIfWhiteSpace(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : value;
+    // Версия из метаданных файла не должна превращаться в произвольную строку журнала.
+    private static string? SafeVersion(string? value) =>
+        value is { Length: > 0 and <= 128 } &&
+        char.IsAsciiDigit(value[0]) &&
+        value.All(character => char.IsAsciiLetterOrDigit(character) ||
+            character is '.' or '+' or '-' or '_')
+            ? value
+            : null;
 
     private const uint Th32csSnapProcess = 0x00000002;
     private static readonly nint InvalidHandleValue = new(-1);
@@ -462,7 +455,6 @@ internal sealed class RuntimeDiagnosticSnapshotProvider
         IReadOnlyList<RuntimeComponentIdentity> Components);
 
     private sealed record RuntimeFileFingerprint(
-        string FilePath,
         string? FileVersion,
         string? ProductVersion,
         string? AssemblyVersion,
@@ -485,13 +477,11 @@ internal sealed record RuntimeDiagnosticSnapshot(
 internal sealed record RuntimeProcessIdentity(
     int Pid,
     string Architecture,
-    string ExecutablePath,
     string Framework);
 
 internal sealed record RuntimeComponentIdentity(
     string Name,
     bool Available,
-    string? FilePath,
     string? FileVersion,
     string? ProductVersion,
     string? AssemblyVersion,
@@ -503,7 +493,6 @@ internal sealed record RuntimeWorkerIdentity(
     int Pid,
     int? ParentPid,
     string Architecture,
-    string ExecutablePath,
     string? FileVersion,
     string? ProductVersion,
     long Size,
@@ -515,7 +504,6 @@ internal sealed record RuntimeWorkerIdentity(
 
 internal sealed record RuntimeModuleIdentity(
     string Name,
-    string FilePath,
     string? FileVersion,
     string? ProductVersion,
     long Size,

@@ -52,6 +52,10 @@
     "tests/linux-systemd/run-systemd-acceptance.sh",
     "tests/linux-systemd/run-installer-acceptance.sh",
     "tests/core/HttpScanContractTests.cs",
+    "tests/core/AutoSourceFallbackTests.cs",
+    "tests/core/ScannerFailureTests.cs",
+    "tests/core/ObservabilityContractTests.cs",
+    "tests/core/SafeScannerSdkLoggerTests.cs",
     "tests/core/PlatformEndToEndTests.cs",
     "tests/core/ScanAdapterContractTests.cs",
     "tests/core/ScannerIdentityTests.cs",
@@ -328,9 +332,33 @@
       ]
     },
     {
+      "id": "WA-C-SCANNER-FAILURE-001",
+      "kind": "negative",
+      "assertion": "Стабильный безопасный problem response сохраняет HTTP-статус, различает известные/unknown исходы и стадии, фактическую попытку; operationId связывает HTTP и суточный журнал. Запрещены необоснованный fallback и раскрытие текста исключений. Панель безопасно отображает причину и технические поля, не принимает устаревший problem body; SDK-журнал пропускает только допустимые сведения. Инвентаризация Debug/Trace и новые стартовые события сохраняют хеши и идентичность без физических путей, а произвольный scannerId не отражается в журнале. Асинхронное событие worker не получает унаследованный operationId при выдаче другому запросу; фактическое acquire сохраняет связь с PID. При обновлении в течение дня новый журнал изолирован от старого; дата с одним старым файлом возвращает 404, исходные байты неизменны. Для Auto первичный технический отказ записывается как Error даже при последующем успехе, типизированный empty — Information, переход — Information; итог и обе попытки представлены отдельно и связаны одним operationId, pageCount передаётся при наличии, первичный код не подменяется. Отказ второй попытки возвращает её достоверные сведения.",
+      "requirements": [
+        "WA-SCAN-009",
+        "WA-SCAN-002",
+        "WA-DIAG-001",
+        "WA-LOG-001",
+        "WA-SCAN-007",
+        "WA-LOG-003",
+        "WA-DIAG-002"
+      ],
+      "evidence": [
+        "tests/core/HttpScanContractTests.cs",
+        "tests/core/DiagnosticsContractTests.cs",
+        "tests/core/RequestLoggingMiddlewareTests.cs",
+        "tests/core/ScannerFailureTests.cs",
+        "webassist/docs/api.md",
+        "tests/core/ScannerSettingsPanelContractTests.cs",
+        "tests/core/SafeScannerSdkLoggerTests.cs",
+        "tests/core/ObservabilityContractTests.cs"
+      ]
+    },
+    {
       "id": "WA-C-SCANNER-AUTO-001",
       "kind": "positive",
-      "assertion": "WebAssistant-owned auto policy для dual-source выбирает feeder при PRESENT, flatbed при ABSENT и сначала feeder при UNKNOWN. Если Auto выбрал feeder и flatbed доступен, DeviceFeederEmptyException вызывает ровно одну повторную попытку Glass. Для SANE feeder acquisition NAPS2 DeviceFeederEmptyException и завершение без единой страницы нормализуются в product-owned ScannerFeederEmptyException; только при source=auto этот outcome вызывает один Glass fallback. Для SANE endpoint с UNKNOWN сохраняется также fallback при DeviceOfflineException как совместимость с SANE INVAL. Explicit source не имеет fallback. Auto с capabilityState=unavailable не угадывает source, не запускает acquisition и получает 503; unsupported source/duplex отклоняется до acquisition только когда это доказано достоверным capability snapshot.",
+      "assertion": "Auto для dual-source выбирает feeder при PRESENT, flatbed при ABSENT и сначала feeder при UNKNOWN. Одна альтернативная попытка Glass допустима только при подтверждённой поддержке, завершившемся acquisition/0, без отмены и небезопасного состояния worker; явная матрица типов WA-SCAN-002. Сбой обмена, замятие, крышка и отсутствие поддержки feeder при соблюдении условий не блокируют получение PDF со стекла; причины не подменяются empty. Для TWAIN технический отказ с нулём выданных изображений означает неизвестное число страниц независимо от доставки PageStart; расширенный переход запрещён, прежний типизированный empty сохранён. Контрольные SANE/WIA сохраняют прежнюю границу. Raw/unknown count, частичное получение, PageStart без готовых страниц при техническом отказе, PDF, discovery/capabilities, timeout/recovery, busy/warming и явный источник не переключаются. Auto с capabilityState=unavailable не угадывает source, не запускает acquisition и получает 503; unsupported source/duplex отклоняется до acquisition только по достоверным capabilities. Не более двух вызовов адаптера; успешная первая или вторая попытка возвращает исходный PDF; при двух отказах ответ отражает последнюю попытку.",
       "requirements": [
         "WA-SCAN-002",
         "WA-SCAN-008"
@@ -341,7 +369,10 @@
         "tests/core/ScannerCapabilityAvailabilityTests.cs",
         "tests/core/WindowsScanAdapterTests.cs",
         ".github/workflows/virtual-scanner.yml",
-        "webassist/docs/api.md"
+        "webassist/docs/api.md",
+        "tests/core/AutoSourceFallbackTests.cs",
+        "tests/core/ScannerFailureTests.cs",
+        "tests/core/DiagnosticsContractTests.cs"
       ]
     },
     {
@@ -404,7 +435,7 @@
     {
       "id": "WA-C-SCANNER-PANEL-001",
       "kind": "positive",
-      "assertion": "Diagnostic panel сначала получает identity-only scanner listing, а schema и capability projection запрашивает после выбора scannerId; mode/settings controls используют один Scan action и не содержат WIA/TWAIN/SANE/model-specific UI правил.",
+      "assertion": "Diagnostic panel сначала получает identity-only scanner listing, а schema и capability projection запрашивает после выбора scannerId; mode/settings controls используют один Scan action и не содержат WIA/TWAIN/SANE/model-specific UI правил. Панель отображает безопасные ошибки сканирования, код и корреляцию, корректно деградирует при legacy/non-JSON/network и игнорирует запоздавший ответ.",
       "requirements": [
         "WA-SCAN-006",
         "WA-SCAN-007"

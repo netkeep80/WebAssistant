@@ -59,6 +59,8 @@
         <div id="scanner-settings-controls" class="row"></div>
         <div class="row"><button id="scan-button" type="button" disabled>Сканировать</button></div>
         <p id="scan-status"></p>
+        <p id="scan-advice" class="muted" hidden></p>
+        <details id="scan-error-details" hidden><summary>Технические сведения</summary><pre id="scan-error-technical"></pre></details>
         <pre id="scanner-info-output" hidden></pre>
         <div id="pdf-result" hidden>
           <div class="row">
@@ -106,6 +108,9 @@
     const scannerInfoOutput=document.getElementById("scanner-info-output");
     const scanButton=document.getElementById("scan-button");
     const scanStatus=document.getElementById("scan-status");
+    const scanAdvice=document.getElementById("scan-advice");
+    const scanErrorDetails=document.getElementById("scan-error-details");
+    const scanErrorTechnical=document.getElementById("scan-error-technical");
     const logDate=document.getElementById("log-date");
     const logOutput=document.getElementById("log-output");
     const copyLogButton=document.getElementById("copy-log");
@@ -128,9 +133,32 @@
 
     function today(){const now=new Date(),local=new Date(now.getTime()-now.getTimezoneOffset()*60000);return local.toISOString().slice(0,10)}
     function releasePdfUrl(){if(pdfObjectUrl){URL.revokeObjectURL(pdfObjectUrl);pdfObjectUrl=null}}
-    function clearScanResult(){releasePdfUrl();pdfPreview.removeAttribute("data");pdfPreview.hidden=true;pdfPreviewStatus.hidden=true;pdfDownload.removeAttribute("href");pdfOpen.removeAttribute("href");pdfResult.hidden=true;scanStatus.textContent=""}
+    function clearScanResult(){releasePdfUrl();pdfPreview.removeAttribute("data");pdfPreview.hidden=true;pdfPreviewStatus.hidden=true;pdfDownload.removeAttribute("href");pdfOpen.removeAttribute("href");pdfResult.hidden=true;scanStatus.textContent="";scanAdvice.textContent="";scanAdvice.hidden=true;scanErrorDetails.hidden=true;scanErrorDetails.open=false;scanErrorTechnical.textContent=""}
     function showPdf(pdf){releasePdfUrl();pdfObjectUrl=URL.createObjectURL(pdf);pdfDownload.href=pdfObjectUrl;pdfOpen.href=pdfObjectUrl;const canPreview=navigator.pdfViewerEnabled===true;if(canPreview){pdfPreview.data=pdfObjectUrl;pdfPreview.hidden=false;pdfPreviewStatus.hidden=true}else{pdfPreview.removeAttribute("data");pdfPreview.hidden=true;pdfPreviewStatus.hidden=false}pdfResult.hidden=false}
     async function errorText(response){try{const problem=await response.clone().json();return problem.detail||problem.title||`HTTP ${response.status}`}catch{return `HTTP ${response.status}`}}
+    function safeProblemText(value){return typeof value==="string"?value.replace(/[\u0000-\u001f\u007f-\u009f]/g," ").trim().slice(0,600):""}
+    function showScanProblem(problem,status){
+      const title=safeProblemText(problem?.title),detail=safeProblemText(problem?.detail);
+      const code=typeof problem?.code==="string"&&/^[a-z][a-z0-9_]{0,79}$/.test(problem.code)?problem.code:"";
+      const heading=title||detail||"HTTP "+status;
+      scanStatus.textContent=code||/^ошибка/i.test(heading)?heading:"Ошибка: "+heading;
+      scanAdvice.textContent=title&&detail!==title?detail:"";
+      scanAdvice.hidden=!scanAdvice.textContent;
+      const fields=[["HTTP",String(status)]];
+      const add=(name,value,test)=>{if(typeof value==="string"&&test.test(value))fields.push([name,value])};
+      add("Код",code,/^[a-z][a-z0-9_]{0,79}$/);
+      add("Идентификатор операции",problem?.operationId,/^[0-9a-f]{32}$/);
+      add("Этап",problem?.stage,/^(validation|discovery|capabilities|acquisition|pdf_generation|pdf_handoff|scan_adapter)$/);
+      add("Операция",problem?.operation,/^(discovery|capabilities|acquisition)$/);
+      add("Подсистема",problem?.backend,/^(wia|twain|sane)$/);
+      add("Сканер",problem?.scannerId,/^wa2-(wia|twain|sane)-[A-Za-z0-9_-]{16}$/);
+      add("Запрошенный источник",problem?.requestedSource,/^(auto|flatbed|feeder)$/);
+      add("Фактический источник",problem?.resolvedSource,/^(glass|feeder|duplex)$/);
+      if(problem?.attempt===1||problem?.attempt===2)fields.push(["Попытка",String(problem.attempt)]);
+      if(Number.isSafeInteger(problem?.pageCount)&&problem.pageCount>=0)fields.push(["Получено страниц",String(problem.pageCount)]);
+      scanErrorTechnical.textContent=fields.map(([name,value])=>name+": "+value).join("\n");
+      scanErrorDetails.hidden=false;
+    }
     function settingControlId(fieldName){return `scanner-${fieldName.replace(/[A-Z]/g,letter=>`-${letter.toLowerCase()}`)}`}
     function selectedMode(){return scannerProjection?.modes?.find(mode=>mode.mode===scannerMode.value)??null}
     function modeLabel(mode){return ({auto:"Авто",flatbed:"Стекло",feeder:"ADF",feederDuplex:"ADF duplex"})[mode]||mode}
@@ -315,7 +343,13 @@
           body:JSON.stringify({scannerId,source:mode.source,settings})
         });
         if(requestGeneration!==scanGeneration)return;
-        if(!response.ok)throw new Error(await errorText(response));
+        if(!response.ok){
+          let problem=null;
+          try{problem=await response.json()}catch{}
+          if(requestGeneration!==scanGeneration||scannerSelect.value!==scannerId)return;
+          showScanProblem(problem,response.status);
+          return;
+        }
         const pdfBytes=await response.arrayBuffer();
         if(requestGeneration!==scanGeneration)return;
         const pdf=new Blob([pdfBytes],{type:"application/pdf"});
@@ -323,7 +357,9 @@
         scanStatus.textContent=`PDF получен: ${pdf.size} байт.`;
       }catch(error){
         if(requestGeneration!==scanGeneration)return;
-        scanStatus.textContent=`Ошибка: ${error.message}`;
+        scanStatus.textContent="Ошибка: не удалось выполнить запрос к службе сканирования.";
+        scanAdvice.textContent="Проверьте доступность службы и повторите запрос.";
+        scanAdvice.hidden=false;
       }finally{
         if(requestGeneration===scanGeneration){
           scanButton.disabled=!selectedMode();

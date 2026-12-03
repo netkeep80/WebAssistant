@@ -96,16 +96,14 @@ if (startupDiagnosticsLogger.IsEnabled(LogLevel.Debug))
         if (!component.Available)
         {
             startupDiagnosticsLogger.LogDebug(
-                "runtime.component name={ComponentName} available=false filePath={FilePath}",
-                component.Name,
-                component.FilePath);
+                "runtime.component name={ComponentName} available=false",
+                component.Name);
             continue;
         }
 
         startupDiagnosticsLogger.LogDebug(
-            "runtime.component name={ComponentName} available=true filePath={FilePath} fileVersion={FileVersion} productVersion={ProductVersion} assemblyVersion={AssemblyVersion} architecture={Architecture} size={Size} sha256={Sha256}",
+            "runtime.component name={ComponentName} available=true fileVersion={FileVersion} productVersion={ProductVersion} assemblyVersion={AssemblyVersion} architecture={Architecture} size={Size} sha256={Sha256}",
             component.Name,
-            component.FilePath,
             component.FileVersion,
             component.ProductVersion,
             component.AssemblyVersion,
@@ -187,11 +185,10 @@ api.MapPost("/scan", async (
     IServiceProvider services,
     CancellationToken cancellationToken) =>
 {
+    var operationId = request.HttpContext.Items[RequestLoggingMiddleware.OperationIdKey] as string;
     if (!request.HasJsonContentType())
     {
-        return Results.Problem(
-            statusCode: StatusCodes.Status400BadRequest,
-            title: "Ожидается JSON-запрос сканирования");
+        return ScanCoordinator.InvalidJsonProblem(operationId, "Ожидается JSON-запрос сканирования");
     }
 
     ScanRequest? scanRequest;
@@ -202,15 +199,14 @@ api.MapPost("/scan", async (
     }
     catch (JsonException)
     {
-        return Results.Problem(
-            statusCode: StatusCodes.Status400BadRequest,
-            title: "Некорректный JSON-запрос сканирования");
+        return ScanCoordinator.InvalidJsonProblem(operationId, "Некорректный JSON-запрос сканирования");
     }
 
     return await coordinator.ExecuteAsync(
         services.GetService<IScanAdapter>(),
         scanRequest,
-        cancellationToken);
+        cancellationToken,
+        operationId);
 });
 api.MapGet("/diag/info", (
     AgentRuntimeInfo runtimeInfo,

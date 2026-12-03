@@ -138,8 +138,7 @@ public sealed class ObservabilityContractTests
         Assert.True(process.GetProperty("pid").GetInt32() > 0);
         Assert.False(string.IsNullOrWhiteSpace(
             process.GetProperty("architecture").GetString()));
-        Assert.False(string.IsNullOrWhiteSpace(
-            process.GetProperty("executablePath").GetString()));
+        Assert.False(process.TryGetProperty("executablePath", out _));
 
         var components = fingerprint.GetProperty("components")
             .EnumerateArray()
@@ -163,13 +162,55 @@ public sealed class ObservabilityContractTests
             Assert.Matches(
                 "^[0-9a-f]{64}$",
                 component.GetProperty("sha256").GetString() ?? string.Empty);
-            Assert.False(string.IsNullOrWhiteSpace(
-                component.GetProperty("filePath").GetString()));
+            Assert.False(component.TryGetProperty("filePath", out _));
             Assert.False(string.IsNullOrWhiteSpace(
                 component.GetProperty("architecture").GetString()));
         }
 
         Assert.Equal(JsonValueKind.Array, fingerprint.GetProperty("workers").ValueKind);
+        var fingerprintJson = fingerprint.GetRawText();
+        Assert.DoesNotContain("\"filePath\"", fingerprintJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"executablePath\"", fingerprintJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"modulePath\"", fingerprintJson, StringComparison.OrdinalIgnoreCase);
+
+        // Проверяем именно журнал, доступный вызывающему браузеру.
+        using var logResponse = await client.GetAsync(
+            $"/v1/diag/logs?date={DateTime.Now:yyyy-MM-dd}");
+        Assert.Equal(HttpStatusCode.OK, logResponse.StatusCode);
+        var log = await logResponse.Content.ReadAsStringAsync();
+        var componentsLog = log.Split('\n').Where(line =>
+            line.Contains("runtime.component", StringComparison.Ordinal)).ToArray();
+        Assert.NotEmpty(componentsLog);
+        Assert.Contains(componentsLog, line => line.Contains("name=WebAssistant", StringComparison.Ordinal)
+            && line.Contains("sha256=", StringComparison.Ordinal));
+        Assert.All(componentsLog, line =>
+        {
+            Assert.DoesNotContain("filePath=", line, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("executablePath=", line, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    [Fact]
+    public async Task InvalidScannerPathAndQueryAreNotReflectedInBrowserLog()
+    {
+        using var fixture = CreateFixture("Debug");
+        using var client = fixture.Factory.CreateClient();
+
+        using var settings = await client.GetAsync(
+            "/v1/scanners/WA_PRIVATE_ROUTE_SENTINEL/settings");
+        Assert.Equal(HttpStatusCode.BadRequest, settings.StatusCode);
+        using var scan = await client.PostAsJsonAsync(
+            "/v1/scan?scannerId=WA_PRIVATE_QUERY_SENTINEL", new { scannerId = "" });
+        Assert.Equal(HttpStatusCode.BadRequest, scan.StatusCode);
+
+        using var response = await client.GetAsync(
+            $"/v1/diag/logs?date={DateTime.Now:yyyy-MM-dd}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var log = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("WA_PRIVATE_ROUTE_SENTINEL", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("WA_PRIVATE_QUERY_SENTINEL", log, StringComparison.Ordinal);
+        Assert.Contains("POST /v1/scan", log, StringComparison.Ordinal);
+        Assert.Contains("GET /v1/scanners/{scannerId}", log, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -570,7 +611,7 @@ public sealed class ObservabilityContractTests
     {
         var file = Path.Combine(
             logDirectory,
-            $"webassistant-{DateTimeOffset.Now:yyyy-MM-dd}.log");
+            $"webassistant-safe-v1-{DateTimeOffset.Now:yyyy-MM-dd}.log");
 
         Assert.True(File.Exists(file), $"Ожидался файл журнала {file}");
         return await File.ReadAllTextAsync(file);

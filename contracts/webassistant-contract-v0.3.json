@@ -89,7 +89,7 @@
     {
       "id": "WA-SCAN-002",
       "kind": "required",
-      "statement": "POST /v1/scan является единственным scanner acquisition route. JSON request требует scannerId; source имеет значения auto, flatbed или feeder и по умолчанию равен auto; settings.duplex является отдельным boolean и по умолчанию false; source-specific routes отсутствуют. Автовыбор использует состояние бумаги PRESENT, ABSENT или UNKNOWN: для dual-source PRESENT выбирает feeder, ABSENT выбирает flatbed, UNKNOWN сначала пробует feeder. Если Auto выбрал feeder и flatbed доступен, DeviceFeederEmptyException приводит ровно к одной повторной попытке со стекла. Для SANE feeder acquisition WebAssistant нормализует NAPS2 DeviceFeederEmptyException и завершение feeder acquisition без единой страницы в product-owned ScannerFeederEmptyException; при source=auto этот outcome вызывает ровно одну попытку Glass, а explicit feeder не имеет fallback. Для SANE dual-source endpoint с UNKNOWN сохраняется также однократный fallback при DeviceOfflineException как совместимость с backend-специфичным SANE INVAL. Явно заданный source не имеет скрытого fallback. WebAssistant не хранит mutable scanner profile или выбранные scannerId/source/settings: эти настройки принадлежат вызывающему приложению и передаются в запросе."
+      "statement": "POST /v1/scan является единственным scanner acquisition route. JSON request требует scannerId; source имеет значения auto, flatbed или feeder и по умолчанию равен auto; settings.duplex является отдельным boolean и по умолчанию false; source-specific routes отсутствуют. Auto выбирает доступный работоспособный источник: для dual-source PRESENT выбирает feeder, ABSENT выбирает flatbed, UNKNOWN сначала пробует feeder. Если Auto выбрал feeder и подтверждена поддержка flatbed, допустима ровно одна альтернативная попытка Glass после безопасно завершившегося acquisition с доказанным нулём страниц, без отмены и с пригодным backend/worker. Основания: DeviceFeederEmptyException, DeviceCommunicationException, DevicePaperJamException, DeviceCoverOpenException, NoFeederSupportException на стадии acquisition, нормализованный ScannerFeederEmptyException для SANE, а для SANE UNKNOWN также прежний DeviceOfflineException (совместимость с INVAL). Для SANE feeder acquisition WebAssistant нормализует DeviceFeederEmptyException и нормальное завершение без страниц в ScannerFeederEmptyException. Сбой обмена не доказывает пустоту податчика. В закреплённом TWAIN SDK событие PageStart может не дойти до адаптера при продолжающейся передаче; технический отказ при нуле выданных изображений поэтому означает неизвестное число страниц независимо от PageStart, кроме прежнего явно типизированного empty. Расширенный переход для такого отказа TWAIN запрещён до получения достаточного свидетельства нуля. Неизвестная стадия или число страниц, ненулевое число страниц, технический отказ после PageStart без готового изображения (кроме типизированного empty), сбой discovery/capabilities/validation/PDF, busy/warming/notfound, прочие offline, неизвестная ошибка, timeout/recovery и отмена исключают fallback. Явно заданный source не имеет скрытого fallback. В одной HTTP-операции не более двух вызовов acquisition адаптера; внутренние циклы SDK не являются новыми переходами источника. Нормальное окончание многостраничной подачи сохраняет полученные страницы. Успех возвращает обычный application/pdf без гарантии, что документ физически находится на выбранном источнике. WebAssistant не хранит mutable scanner profile или выбранные scannerId/source/settings: эти настройки принадлежат вызывающему приложению и передаются в запросе."
     },
     {
       "id": "WA-SCAN-003",
@@ -119,7 +119,7 @@
     {
       "id": "WA-SCAN-007",
       "kind": "required",
-      "statement": "Встроенная diagnostic/service panel является generic browser client scanner API: listing показывает identity endpoints, а mode и normalized settings строятся из canonical scanner-settings schema и capability projection только после выбора scannerId, без backend/model-specific hardcoding. Панель предоставляет один mode selector, одну action Сканировать, read-only информацию о scanner endpoint и capability-driven controls для accepted normalized settings."
+      "statement": "Встроенная diagnostic/service panel является generic browser client scanner API: listing показывает identity endpoints, а mode и normalized settings строятся из canonical scanner-settings schema и capability projection только после выбора scannerId, без backend/model-specific hardcoding. Панель предоставляет один mode selector, одну action Сканировать, read-only информацию о scanner endpoint и capability-driven controls для accepted normalized settings. При ошибке POST /v1/scan панель показывает безопасные title/detail и раскрываемые технические поля по закрытому списку, не интерпретирует HTML, корректно обрабатывает прежние/неизвестные ошибки, сетевой отказ и устаревшие ответы."
     },
     {
       "id": "WA-SCAN-008",
@@ -127,14 +127,29 @@
       "statement": "Capability snapshot выбранного scanner endpoint имеет явное состояние complete, partial или unavailable; failure capability probe не удаляет зарегистрированный endpoint и unavailable/unknown не означает unsupported. На Windows explicit source=flatbed|feeder сначала разрешает только выбранный endpoint/backend через shallow discovery и не требует extended GetCaps как обязательного условия acquisition: при unavailable syntactically valid явно заданные normalized settings могут быть переданы backend/device, а отсутствующие optional settings сохраняют backend/device defaults. source=auto требует достаточного capability snapshot для выбора источника; при unavailable WebAssistant не угадывает source, не запускает acquisition и возвращает 503."
     },
     {
+      "id": "WA-SCAN-009",
+      "kind": "required",
+      "statement": "POST /v1/scan при ошибке, обработанной маршрутом или координатором, сохраняет прежний HTTP-статус и возвращает application/problem+json с безопасными title/detail, стабильным code, stage и operationId того же запроса в журнале. Известные исходы классифицируются по типизированным признакам, неизвестные явно остаются неизвестными; ошибка обмена не означает доказанную пустоту податчика. Достоверные backend, scannerId, requestedSource, resolvedSource, attempt, pageCount и прежнее operation для timeout/recovery добавляются при наличии. Стадия scan_adapter означает, что внутренняя стадия неизвестна. Произвольный текст исключений и содержимое документов не возвращаются. В журнале раздельно представлены завершение каждой попытки, причина перехода и итог всей операции с одним operationId, безопасными типами исключений/HResult, стадией, фактическим источником, попыткой, временем и числом страниц при наличии. Подтверждённое отсутствие страниц и переход — Information, технический отказ попытки — Error даже при последующем успехе, успешный исход и итог — Information, окончательный отказ — Error. При отказе второй попытки problem response описывает её, обе причины остаются в журнале. Успех не изменяет PDF payload."
+    },
+    {
       "id": "WA-DIAG-001",
       "kind": "required",
       "statement": "Versioned diagnostic API возвращает только безопасную runtime-информацию и собственные суточные журналы WebAssistant; произвольный путь к файлу не принимается."
     },
     {
+      "id": "WA-DIAG-002",
+      "kind": "required",
+      "statement": "Расширенная инвентаризация Debug/Trace в GET /v1/diag/info и новые стартовые события runtime.component сохраняют идентичность процесса и компонентов по имени, PID, архитектуре, проверенным версиям, размеру и SHA-256, но не публикуют физические пути. Непроверенные сегменты адресов сканера и query scannerId не попадают в журнал; валидный scannerId маршрута настроек и идентификатор операции сохраняются. Ранее записанные журналы не переписываются. Новая служба записывает и выдаёт браузеру только суточные файлы поколения webassistant-safe-v1-YYYY-MM-DD.log. Старые файлы webassistant-YYYY-MM-DD.log не читаются маршрутом /v1/diag/logs и не дописываются; дата без файла нового поколения возвращает 404, включая случай наличия старого файла."
+    },
+    {
       "id": "WA-LOG-001",
       "kind": "required",
       "statement": "Технические журналы не содержат PDF bytes, Base64 или содержимое страниц/документов."
+    },
+    {
+      "id": "WA-LOG-003",
+      "kind": "required",
+      "statement": "В доступный браузеру журнал сканирования произвольные сообщения, исключения и scopes SDK не передаются. Допускаются только проверенные события lifecycle worker и ограниченная проекция TWAIN self-report с PID, архитектурой, стадией, DSM, безопасным именем файла, числовой версией и SHA-256; пути модулей и произвольные поля отбрасываются. Только события worker.acquire сохраняют operationId вызывающего контекста; асинхронный отчёт, освобождение и завершение несут идентичность worker без недоказанного operationId. Сопоставление допускается через однозначное событие фактической выдачи, а при неоднозначности связь не утверждается."
     },
     {
       "id": "WA-LOG-002",
