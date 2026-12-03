@@ -611,7 +611,7 @@ public sealed class ObservabilityContractTests
     {
         var file = Path.Combine(
             logDirectory,
-            $"webassistant-{DateTimeOffset.Now:yyyy-MM-dd}.log");
+            $"webassistant-safe-v1-{DateTimeOffset.Now:yyyy-MM-dd}.log");
 
         Assert.True(File.Exists(file), $"Ожидался файл журнала {file}");
         return await File.ReadAllTextAsync(file);

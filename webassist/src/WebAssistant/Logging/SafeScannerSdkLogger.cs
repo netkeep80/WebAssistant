@@ -69,14 +69,27 @@ internal sealed class SafeScannerSdkLogger(ILogger target) : ILogger
                 projected = projected.Replace(placeholder.Value, value, StringComparison.Ordinal);
             }
 
-            // Передаём заново сформированное событие, не исходное исключение SDK.
-            target.Log(logLevel, eventId, "{ScannerSdkEvent}", projected);
+            // Create сообщает фактическую выдачу worker в контексте вызывающей операции.
+            // Чтение stderr и завершение могут выполняться в унаследованном контексте
+            // другой операции. Не переносим его operationId даже при наличии PID.
+            if (format.StartsWith("worker.acquire ", StringComparison.Ordinal))
+            {
+                target.Log(logLevel, eventId, "{ScannerSdkEvent}", projected);
+            }
+            else
+            {
+                target.Log(logLevel, eventId, new WorkerOnlyEvent(projected), null,
+                    static (entry, _) => entry.Message);
+            }
         }
         catch
         {
             // Отказ диагностики не должен прерывать работу или восстановление worker.
         }
     }
+
+    // Явное безопасное состояние для суточного журнала: не брать ambient operationId.
+    internal readonly record struct WorkerOnlyEvent(string Message);
 
     private static string? SafeField(string key, object? value) => key switch
     {

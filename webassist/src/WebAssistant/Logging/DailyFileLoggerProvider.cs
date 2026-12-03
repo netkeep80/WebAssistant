@@ -34,7 +34,8 @@ internal sealed class DailyFileLoggerProvider(string logDirectory) :
         string category,
         LogLevel logLevel,
         string message,
-        Exception? exception)
+        Exception? exception,
+        bool includeAmbientOperationId)
     {
         if (!category.StartsWith("WebAssistant", StringComparison.Ordinal))
         {
@@ -44,10 +45,8 @@ internal sealed class DailyFileLoggerProvider(string logDirectory) :
         try
         {
             var now = DateTimeOffset.Now;
-            var file = Path.Combine(
-                logDirectory,
-                $"webassistant-{now:yyyy-MM-dd}.log");
-            var operationId = ResolveOperationId();
+            var file = DailyLogReader.CurrentFilePath(logDirectory, DateOnly.FromDateTime(now.DateTime));
+            var operationId = includeAmbientOperationId ? ResolveOperationId() : null;
 
             var text = new StringBuilder()
                 .Append(now.ToString("O"))
@@ -165,7 +164,8 @@ internal sealed class DailyFileLoggerProvider(string logDirectory) :
                     categoryName,
                     logLevel,
                     formatter(state, exception),
-                    exception);
+                    exception,
+                    includeAmbientOperationId: state is not SafeScannerSdkLogger.WorkerOnlyEvent);
             }
         }
     }

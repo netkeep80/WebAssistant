@@ -76,7 +76,7 @@ public sealed class DiagnosticsContractTests
         var expected = "2026-09-01T12:00:00+00:00 [Information] WebAssistant.Test Проверка журнала\n";
         var file = Path.Combine(
             fixture.LogDirectory,
-            $"webassistant-{date:yyyy-MM-dd}.log");
+            $"webassistant-safe-v1-{date:yyyy-MM-dd}.log");
         await File.WriteAllTextAsync(file, expected);
         using var client = fixture.Factory.CreateClient();
 
@@ -86,6 +86,49 @@ public sealed class DiagnosticsContractTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(expected, text);
+    }
+
+    [Fact]
+    public async Task DiagnosticsLogs_DoesNotReadLegacyOnlyDate()
+    {
+        using var fixture = CreateFixture();
+        var date = DateOnly.FromDateTime(DateTime.Now).AddDays(-1);
+        var legacy = Path.Combine(fixture.LogDirectory, $"webassistant-{date:yyyy-MM-dd}.log");
+        var original = "WA_LEGACY_PRIVATE\r\n"u8.ToArray();
+        await File.WriteAllBytesAsync(legacy, original);
+        using var client = fixture.Factory.CreateClient();
+
+        using var response = await client.GetAsync($"/v1/diag/logs?date={date:yyyy-MM-dd}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.DoesNotContain("WA_LEGACY_PRIVATE", await response.Content.ReadAsStringAsync());
+        Assert.Equal(original, await File.ReadAllBytesAsync(legacy));
+        Assert.False(File.Exists(Path.Combine(fixture.LogDirectory,
+            $"webassistant-safe-v1-{date:yyyy-MM-dd}.log")));
+    }
+
+    [Fact]
+    public async Task DiagnosticsLogs_SameDayUpgradeSeparatesNewEventsWithoutChangingLegacyBytes()
+    {
+        using var fixture = CreateFixture();
+        var date = DateOnly.FromDateTime(DateTime.Now);
+        var legacy = Path.Combine(fixture.LogDirectory, $"webassistant-{date:yyyy-MM-dd}.log");
+        var original = "WA_OLD_SDK_RAW_MESSAGE\r\nWA_OLD_PRIVATE_PATH\n"u8.ToArray();
+        await File.WriteAllBytesAsync(legacy, original);
+        using var client = fixture.Factory.CreateClient();
+
+        using var health = await client.GetAsync("/v1/health");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        using var response = await client.GetAsync($"/v1/diag/logs?date={date:yyyy-MM-dd}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+
+        Assert.Contains("GET /v1/health", text);
+        Assert.Contains("operationId=", text);
+        Assert.DoesNotContain("WA_OLD_", text);
+        Assert.Equal(original, await File.ReadAllBytesAsync(legacy));
+        var current = Path.Combine(fixture.LogDirectory, $"webassistant-safe-v1-{date:yyyy-MM-dd}.log");
+        Assert.Contains("GET /v1/health", await File.ReadAllTextAsync(current));
     }
 
     [Fact]
@@ -219,7 +262,7 @@ public sealed class DiagnosticsContractTests
     {
         var file = Path.Combine(
             logDirectory,
-            $"webassistant-{DateTimeOffset.Now:yyyy-MM-dd}.log");
+            $"webassistant-safe-v1-{DateTimeOffset.Now:yyyy-MM-dd}.log");
 
         Assert.True(File.Exists(file), $"Ожидался файл журнала {file}");
         return await File.ReadAllTextAsync(file);
