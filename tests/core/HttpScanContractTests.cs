@@ -5,7 +5,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
 using NAPS2.Scan.Exceptions;
+using WebAssistant.Http;
 using WebAssistant.Scanning;
 using Xunit;
 
@@ -200,7 +202,7 @@ public sealed class HttpScanContractTests
             {
                 attemptedSources.Add(source);
                 return source == ScanSource.Feeder
-                    ? Task.FromException<Stream>(new DeviceOfflineException())
+                    ? Task.FromException<Stream>(new ScannerStageException("acquisition", new DeviceOfflineException(), 0))
                     : Task.FromResult<Stream>(new MemoryStream(PdfBytes, writable: false));
             });
         using var factory = CreateFactory(adapter);
@@ -235,7 +237,7 @@ public sealed class HttpScanContractTests
             {
                 attemptedSources.Add(source);
                 return source == ScanSource.Feeder
-                    ? Task.FromException<Stream>(new ScannerFeederEmptyException())
+                    ? Task.FromException<Stream>(new ScannerStageException("acquisition", new ScannerFeederEmptyException(), 0))
                     : Task.FromResult<Stream>(new MemoryStream(PdfBytes, writable: false));
             });
         using var factory = CreateFactory(adapter);
@@ -722,6 +724,177 @@ public sealed class HttpScanContractTests
         Assert.Equal("scanner_device_communication_failed", json.RootElement.GetProperty("code").GetString());
     }
 
+    [Theory]
+    [InlineData("communication")]
+    [InlineData("jam")]
+    [InlineData("cover")]
+    [InlineData("no_feeder")]
+    public async Task Scan_AutoCompletedZeroPageFailureRetriesGlassOnce(string failure)
+    {
+        var scanner = CreateScanner(ScannerBackend.Sane, "r6-dual-source", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true, paperState: FeederPaperState.Unknown);
+        var sources = new List<ScanSource>();
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, source, _) =>
+            {
+                sources.Add(source);
+                return source == ScanSource.Feeder
+                    ? Task.FromException<Stream>(new ScannerStageException("acquisition", R6Failure(failure), 0))
+                    : Task.FromResult<Stream>(new MemoryStream(PdfBytes, writable: false));
+            });
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+
+        using var response = await PostScanAsync(client, new { scannerId = scanner.Id, source = "auto" });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/pdf", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(PdfBytes, await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal(new[] { ScanSource.Feeder, ScanSource.Glass }, sources);
+        Assert.Equal(2, adapter.ScanCalls);
+    }
+
+    [Theory]
+    [InlineData("auto", false, true, "acquisition", 1, "communication", "scanner_device_communication_failed")]
+    [InlineData("auto", false, true, "acquisition", null, "communication", "scanner_device_communication_failed")]
+    [InlineData("auto", false, true, "raw", null, "empty", "scanner_feeder_empty")]
+    [InlineData("auto", false, true, "raw", null, "offline", "scanner_device_unavailable")]
+    [InlineData("auto", false, true, "acquisition", null, "empty", "scanner_feeder_empty")]
+    [InlineData("auto", false, true, "acquisition", 1, "jam", "scanner_paper_jam")]
+    [InlineData("auto", false, true, "discovery", null, "communication", "scanner_device_communication_failed")]
+    [InlineData("auto", false, true, "capabilities", null, "communication", "scanner_device_communication_failed")]
+    [InlineData("auto", false, true, "pdf_generation", 1, "communication", "scanner_pdf_failed")]
+    [InlineData("auto", false, true, "acquisition", 0, "busy", "scanner_device_busy")]
+    [InlineData("auto", false, true, "acquisition", 0, "warming", "scanner_device_warming_up")]
+    [InlineData("auto", false, true, "acquisition", 0, "unknown", "scanner_unknown_failure")]
+    [InlineData("auto", false, false, "acquisition", 0, "communication", "scanner_device_communication_failed")]
+    [InlineData("feeder", false, true, "acquisition", 0, "communication", "scanner_device_communication_failed")]
+    [InlineData("feeder", true, true, "acquisition", 0, "communication", "scanner_device_communication_failed")]
+    [InlineData("flatbed", false, true, "acquisition", 0, "communication", "scanner_device_communication_failed")]
+    public async Task Scan_R6ForbiddenFallbackPreservesFailure(
+        string requestedSource, bool duplex, bool supportsFlatbed,
+        string stage, int? pages, string failure, string expectedCode)
+    {
+        var scanner = CreateScanner(ScannerBackend.Sane, "r6-forbidden", "Сканер",
+            supportsFlatbed: supportsFlatbed, supportsFeeder: true, supportsDuplex: true,
+            paperState: FeederPaperState.Unknown);
+        var sources = new List<ScanSource>();
+        var cause = R6Failure(failure);
+        Exception exception = stage == "raw" ? cause : new ScannerStageException(stage, cause, pages);
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, source, _) =>
+            {
+                sources.Add(source);
+                return Task.FromException<Stream>(exception);
+            });
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+
+        using var response = await PostScanAsync(client, new
+        {
+            scannerId = scanner.Id, source = requestedSource, settings = new { duplex }
+        });
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(1, adapter.ScanCalls);
+        Assert.Equal(requestedSource == "flatbed" ? ScanSource.Glass :
+            duplex ? ScanSource.Duplex : ScanSource.Feeder, Assert.Single(sources));
+        Assert.Equal(expectedCode, json.RootElement.GetProperty("code").GetString());
+        Assert.Equal(1, json.RootElement.GetProperty("attempt").GetInt32());
+        Assert.Equal(stage == "raw" ? "scan_adapter" : stage, json.RootElement.GetProperty("stage").GetString());
+        if (pages.HasValue)
+            Assert.Equal(pages.Value, json.RootElement.GetProperty("pageCount").GetInt32());
+        else
+            Assert.False(json.RootElement.TryGetProperty("pageCount", out _));
+    }
+
+    [Theory]
+    [InlineData("recovery", 503, "scanner_worker_recovery_failed")]
+    [InlineData("timeout", 504, "scanner_operation_timeout")]
+    public async Task Scan_AutoDoesNotRetryUnconfirmedWorkerCompletion(
+        string failure, int status, string expectedCode)
+    {
+        var scanner = CreateScanner(ScannerBackend.Twain, "r6-worker", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true, paperState: FeederPaperState.Unknown);
+        Exception exception = failure == "recovery"
+            ? new ScannerWorkerRecoveryException(ScannerOperationKind.Acquisition, ScannerBackend.Twain, 123)
+            : new ScannerOperationTimeoutException(ScannerOperationKind.Acquisition, ScannerBackend.Twain,
+                TimeSpan.FromSeconds(1));
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, _, _) => Task.FromException<Stream>(exception));
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+
+        using var response = await PostScanAsync(client, new { scannerId = scanner.Id, source = "auto" });
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(status, (int)response.StatusCode);
+        Assert.Equal(1, adapter.ScanCalls);
+        Assert.Equal(ScanSource.Feeder, adapter.LastSource);
+        Assert.Equal(expectedCode, json.RootElement.GetProperty("code").GetString());
+        Assert.Equal("acquisition", json.RootElement.GetProperty("operation").GetString());
+    }
+
+    [Theory]
+    [InlineData("discovery")]
+    [InlineData("capabilities")]
+    public async Task Scan_AutoPreselectionFailureDoesNotAttributeAcquisition(string stage)
+    {
+        var scanner = CreateScanner(ScannerBackend.Sane, "r6-preselection", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true);
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, _, _) => throw new InvalidOperationException("Не должно быть сканирования."),
+            new ScannerStageException(stage, new DeviceCommunicationException()));
+        using var factory = CreateFactory(adapter);
+        using var client = factory.CreateClient();
+
+        using var response = await PostScanAsync(client, new { scannerId = scanner.Id, source = "auto" });
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(0, adapter.ScanCalls);
+        Assert.Equal(stage, json.RootElement.GetProperty("stage").GetString());
+        Assert.False(json.RootElement.TryGetProperty("attempt", out _));
+        Assert.False(json.RootElement.TryGetProperty("resolvedSource", out _));
+    }
+
+    [Fact]
+    public async Task Scan_AutoCancellationAfterPrimaryFailureDoesNotStartGlass()
+    {
+        var scanner = CreateScanner(ScannerBackend.Sane, "r6-cancellation", "Сканер",
+            supportsFlatbed: true, supportsFeeder: true);
+        using var cancellation = new CancellationTokenSource();
+        var adapter = new FakeScanAdapter(new ScannerDiscoveryResult([scanner]),
+            (_, _, _) =>
+            {
+                cancellation.Cancel();
+                return Task.FromException<Stream>(new ScannerStageException(
+                    "acquisition", new DeviceCommunicationException(), 0));
+            });
+        var coordinator = new ScanCoordinator(NullLogger<ScanCoordinator>.Instance);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => coordinator.ExecuteAsync(
+            adapter, new ScanRequest { ScannerId = scanner.Id, Source = "auto" }, cancellation.Token));
+
+        Assert.Equal(1, adapter.ScanCalls);
+        Assert.Equal(ScanSource.Feeder, adapter.LastSource);
+        Assert.False(coordinator.IsBusy);
+    }
+
+    private static Exception R6Failure(string name) => name switch
+    {
+        "communication" => new DeviceCommunicationException(),
+        "jam" => new DevicePaperJamException(),
+        "cover" => new DeviceCoverOpenException(),
+        "no_feeder" => new NoFeederSupportException(),
+        "empty" => new DeviceFeederEmptyException(),
+        "offline" => new DeviceOfflineException(),
+        "busy" => new DeviceBusyException(),
+        "warming" => new DeviceWarmingUpException(),
+        _ => new InvalidOperationException("WA_R6_UNKNOWN")
+    };
+
     [Fact]
     public async Task Scan_InvalidJsonHasSafeCorrelatableProblem()
     {
@@ -801,7 +974,8 @@ public sealed class HttpScanContractTests
 
     private sealed class FakeScanAdapter(
         ScannerDiscoveryResult discovery,
-        Func<string, ScanSource, CancellationToken, Task<Stream>> scanAsync) : IScanAdapter
+        Func<string, ScanSource, CancellationToken, Task<Stream>> scanAsync,
+        Exception? capabilityFailure = null) : IScanAdapter
     {
         private int discoveryCalls;
         private int scanCalls;
@@ -837,6 +1011,8 @@ public sealed class HttpScanContractTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (capabilityFailure is not null)
+                return Task.FromException<ScannerDevice?>(capabilityFailure);
 
             var scanner = discovery.Scanners.FirstOrDefault(candidate =>
                 string.Equals(candidate.Id, scannerId, StringComparison.Ordinal));

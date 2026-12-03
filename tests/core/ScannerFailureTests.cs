@@ -34,7 +34,7 @@ public sealed class ScannerFailureTests
     }
 
     [Fact]
-    public void SaneFallbackDoesNotMaskPartialAcquisitionOrCommunicationFailure()
+    public void SaneFallbackRequiresCompletedZeroPageAcquisition()
     {
         var scanner = new ScannerDevice(
             ScannerIdentity.Create(ScannerBackend.Sane, "fixture"), "Сканер",
@@ -45,8 +45,13 @@ public sealed class ScannerFailureTests
             "acquisition", new DeviceOfflineException(), 0), scanner));
         Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
             "acquisition", new DeviceOfflineException(), 1), scanner));
-        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+        Assert.True(ScannerFailure.AllowsFallback(new ScannerStageException(
             "acquisition", new DeviceCommunicationException(), 0), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "acquisition", new DeviceCommunicationException(), 1), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
+            "acquisition", new DeviceCommunicationException()), scanner));
+        Assert.False(ScannerFailure.AllowsFallback(new DeviceCommunicationException(), scanner));
         Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
             "capabilities", new DeviceOfflineException()), scanner));
         Assert.False(ScannerFailure.AllowsFallback(new ScannerStageException(
