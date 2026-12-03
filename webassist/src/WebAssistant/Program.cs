@@ -96,16 +96,14 @@ if (startupDiagnosticsLogger.IsEnabled(LogLevel.Debug))
         if (!component.Available)
         {
             startupDiagnosticsLogger.LogDebug(
-                "runtime.component name={ComponentName} available=false filePath={FilePath}",
-                component.Name,
-                component.FilePath);
+                "runtime.component name={ComponentName} available=false",
+                component.Name);
             continue;
         }
 
         startupDiagnosticsLogger.LogDebug(
-            "runtime.component name={ComponentName} available=true filePath={FilePath} fileVersion={FileVersion} productVersion={ProductVersion} assemblyVersion={AssemblyVersion} architecture={Architecture} size={Size} sha256={Sha256}",
+            "runtime.component name={ComponentName} available=true fileVersion={FileVersion} productVersion={ProductVersion} assemblyVersion={AssemblyVersion} architecture={Architecture} size={Size} sha256={Sha256}",
             component.Name,
-            component.FilePath,
             component.FileVersion,
             component.ProductVersion,
             component.AssemblyVersion,

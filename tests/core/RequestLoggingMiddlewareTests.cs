@@ -96,7 +96,7 @@ public sealed class RequestLoggingMiddlewareTests
     [Fact]
     public async Task ScannerSettingsRoute_LogsScannerIdFromPath()
     {
-        const string scannerId = "wa2-twain-route-id";
+        const string scannerId = "wa2-twain-0123456789abcdef";
         var logger = new CaptureLogger<RequestLoggingMiddleware>();
         var middleware = new RequestLoggingMiddleware(
             context =>
@@ -166,7 +166,7 @@ public sealed class RequestLoggingMiddlewareTests
     }
 
     [Fact]
-    public async Task ScannerId_IsSanitizedBeforeLogging()
+    public async Task UntrustedQueryScannerId_IsNotLogged()
     {
         var logger = new CaptureLogger<RequestLoggingMiddleware>();
         var middleware = new RequestLoggingMiddleware(
@@ -183,7 +183,25 @@ public sealed class RequestLoggingMiddlewareTests
         var entry = Assert.Single(logger.Entries);
         Assert.DoesNotContain("\r", entry.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("\n", entry.Message, StringComparison.Ordinal);
-        Assert.Contains("scannerforged-entry", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("scannerforged-entry", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("scannerId=", entry.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task InvalidScannerRoute_IsRedactedBeforeLogging()
+    {
+        var logger = new CaptureLogger<RequestLoggingMiddleware>();
+        var middleware = new RequestLoggingMiddleware(
+            _ => Task.CompletedTask, logger);
+        var context = new DefaultHttpContext();
+        context.Request.Method = HttpMethods.Get;
+        context.Request.Path = "/v1/scanners/WA_PRIVATE_ROUTE/settings";
+
+        await middleware.InvokeAsync(context);
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.Contains("GET /v1/scanners/{scannerId}", entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("WA_PRIVATE_ROUTE", entry.Message, StringComparison.Ordinal);
     }
 
     private static DefaultHttpContext CreateApiContext(string scannerId = "scanner-1")

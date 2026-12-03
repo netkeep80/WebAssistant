@@ -53,6 +53,7 @@
     "tests/linux-systemd/run-installer-acceptance.sh",
     "tests/core/HttpScanContractTests.cs",
     "tests/core/ScannerFailureTests.cs",
+    "tests/core/ObservabilityContractTests.cs",
     "tests/core/SafeScannerSdkLoggerTests.cs",
     "tests/core/PlatformEndToEndTests.cs",
     "tests/core/ScanAdapterContractTests.cs",
@@ -332,14 +333,15 @@
     {
       "id": "WA-C-SCANNER-FAILURE-001",
       "kind": "negative",
-      "assertion": "Стабильный безопасный problem response сохраняет HTTP-статус, различает известные/unknown исходы и стадии, фактическую попытку; operationId связывает HTTP и суточный журнал. Запрещены необоснованный fallback и раскрытие текста исключений. Панель безопасно отображает причину и технические поля, не принимает устаревший problem body; SDK-журнал пропускает только допустимые сведения.",
+      "assertion": "Стабильный безопасный problem response сохраняет HTTP-статус, различает известные/unknown исходы и стадии, фактическую попытку; operationId связывает HTTP и суточный журнал. Запрещены необоснованный fallback и раскрытие текста исключений. Панель безопасно отображает причину и технические поля, не принимает устаревший problem body; SDK-журнал пропускает только допустимые сведения. Инвентаризация Debug/Trace и новые стартовые события сохраняют хеши и идентичность без физических путей, а произвольный scannerId не отражается в журнале.",
       "requirements": [
         "WA-SCAN-009",
         "WA-SCAN-002",
         "WA-DIAG-001",
         "WA-LOG-001",
         "WA-SCAN-007",
-        "WA-LOG-003"
+        "WA-LOG-003",
+        "WA-DIAG-002"
       ],
       "evidence": [
         "tests/core/HttpScanContractTests.cs",
@@ -348,7 +350,8 @@
         "tests/core/ScannerFailureTests.cs",
         "webassist/docs/api.md",
         "tests/core/ScannerSettingsPanelContractTests.cs",
-        "tests/core/SafeScannerSdkLoggerTests.cs"
+        "tests/core/SafeScannerSdkLoggerTests.cs",
+        "tests/core/ObservabilityContractTests.cs"
       ]
     },
     {
