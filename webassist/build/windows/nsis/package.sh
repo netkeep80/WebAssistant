@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# A2a: экспериментальный установщик только для чистой Windows VM.
+# A2a: тестовая установка в свободный Program Files root, включая ручной переход после WiX/MSI.
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 out="$(realpath -m -- "${1:-$root/artifacts/windows-nsis-candidate}")"
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -13,7 +13,7 @@ cd "$root"
 sdk="$(dotnet --version)"
 [[ "$sdk" == 10.* ]] || fail "Требуется активный .NET SDK 10."
 nsis_version="$(makensis -VERSION)"
-[[ "$nsis_version" == v3.09* || "$nsis_version" == 3.09* ]] || fail "Для A2a требуется NSIS 3.09."
+[[ "$nsis_version" =~ ^v?3\.09(-[0-9]+)?$ ]] || fail "Для A2a требуется NSIS 3.09."
 version="$(<"$root/VERSION")"
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Некорректный VERSION."
 IFS=. read -r major minor patch <<< "$version"

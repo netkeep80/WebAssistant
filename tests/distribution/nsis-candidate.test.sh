@@ -71,7 +71,7 @@ cat > "$tmp/bin/makensis" <<'MAKENSIS'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == -VERSION ]]; then
-    echo v3.09
+    echo v3.09-4
     exit 0
 fi
 [[ "$*" == "-V2 -INPUTCHARSET UTF8 installer.nsi" ]]
@@ -89,6 +89,15 @@ grep -Fq 'Delete "$INSTDIR\WebAssistant.UpgradePreflight.exe"' remove-files.nsh
 grep -Fq '!insertmacro CheckDirectory "$INSTDIR\runtimes\win-x64\native"' check-dirs.nsh
 grep -Fq 'RequestExecutionLevel admin' installer.nsi
 grep -Fq 'CRCCheck force' installer.nsi
+# Регрессия прежней блокировки сохранённого состояния и scope удаления.
+! grep -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.nsi
+grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
+grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"' installer.nsi
+grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"' installer.nsi
+grep -Fq 'SetOverwrite off' installer.nsi
+grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
+grep -Fq '!insertmacro CheckFreeInstallation' installer.nsi
+! grep -iFq 'msiexec' installer.nsi
 ! grep -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi
 [[ "${MOCK_MODE:-}" != compile-fail ]] || exit 17
 artifact="$(sed -n 's/^!define WA_ARTIFACT "\(.*\)"$/\1/p' metadata.nsh)"

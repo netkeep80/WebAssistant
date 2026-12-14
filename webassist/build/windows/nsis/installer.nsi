@@ -46,7 +46,7 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !macroend
 
 ; Не обходить reparse point. Отсутствие каталога допустимо при повторе.
-!macro CheckDirectory PATH
+!macro CheckPath PATH KIND
   System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0 ?e'
   Pop $1
   ${If} $0 == -1
@@ -56,9 +56,26 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
     ${EndIf}
   ${Else}
     IntOp $2 $0 & 0x410
-    ${If} $2 != 0x10
+    ${If} $2 != ${KIND}
       Goto failed
     ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro CheckDirectory PATH
+  !insertmacro CheckPath "${PATH}" 0x10
+!macroend
+
+!macro CheckFile PATH
+  !insertmacro CheckPath "${PATH}" 0
+!macroend
+
+!macro RemoveKnownFile PATH
+  !insertmacro CheckFile "${PATH}"
+  ${If} $0 != -1
+    ClearErrors
+    Delete "${PATH}"
+    IfErrors failed
   ${EndIf}
 !macroend
 
@@ -91,19 +108,32 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
   ${EndIf}
 !macroend
 
-Function .onInit
-  ${IfNot} ${RunningX64}
+!macro EnsureStateDirectory PATH
+  !insertmacro CheckDirectory "${PATH}"
+  ${If} $0 == -1
+    !insertmacro CreateProtectedDirectory "${PATH}" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+  ${EndIf}
+!macroend
+
+!macro CheckStatePaths
+  !insertmacro CheckDirectory "$APPDATA\WebAssistant"
+  !insertmacro CheckDirectory "$APPDATA\WebAssistant\config"
+  !insertmacro CheckDirectory "$APPDATA\WebAssistant\logs"
+  !insertmacro CheckDirectory "$APPDATA\WebAssistant\data"
+  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
+  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.example.json"
+!macroend
+
+!macro CheckFreeInstallation
+  !insertmacro RequireAbsent "$INSTDIR"
+  ; Даже неполная существующая NSIS registration не принадлежит новой установке.
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "${ARP}", i 0, i 0x20119, *p .r1) i .r0'
+  ${If} $0 == 0
+    System::Call 'advapi32::RegCloseKey(p r1) i'
     Goto failed
   ${EndIf}
-  SetRegView 64
-  SetShellVarContext all
-  ; Игнорируем /D: технический каталог не настраивается.
-  StrCpy $INSTDIR "$PROGRAMFILES64\WebAssistant"
-  !insertmacro RequireAbsent "$INSTDIR"
-  !insertmacro RequireAbsent "$APPDATA\WebAssistant"
-  ClearErrors
-  ReadRegStr $0 HKLM "${ARP}" "InstallLocation"
-  ${IfNot} ${Errors}
+  ${If} $0 != 2
+  ${AndIf} $0 != 3
     Goto failed
   ${EndIf}
   ClearErrors
@@ -112,34 +142,50 @@ Function .onInit
   ${If} $0 != 1060
     Goto failed
   ${EndIf}
+!macroend
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    Goto failed
+  ${EndIf}
+  SetRegView 64
+  SetShellVarContext all
+  ; Игнорируем /D: технический каталог не настраивается.
+  StrCpy $INSTDIR "$PROGRAMFILES64\WebAssistant"
+  !insertmacro CheckFreeInstallation
+  !insertmacro CheckStatePaths
   Return
 failed:
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "A2a: допустима только чистая x64 Windows VM без службы и каталогов WebAssistant." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "A2a: сначала штатно удалите прежнюю установку. Требуются свободный каталог программы, отсутствие службы и обычные пути сохранённого состояния." /SD IDOK
   Abort
 FunctionEnd
 
 Section "WebAssistant"
+  ; Повторяем проверку после UI и до изменения файлов.
+  !insertmacro CheckFreeInstallation
+  !insertmacro CheckStatePaths
+  ; Существующие каталоги состояния и ACL не изменяем автоматически.
+  !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant"
+  !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"
+  !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"
+  !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"
   !insertmacro CreateProtectedDirectory "$INSTDIR" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
-  !insertmacro CreateProtectedDirectory "$APPDATA\WebAssistant" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
   ClearErrors
   SetOutPath "$INSTDIR"
   File /r "app/*"
   IfErrors failed
+  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
   ClearErrors
   SetOutPath "$APPDATA\WebAssistant\config"
   SetOverwrite off
   File "config/appsettings.json"
   IfErrors failed
   SetOverwrite on
+  ; Заменяем только installer-owned example. Не пишем через существующую ссылку.
+  !insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"
   ClearErrors
   File "config/appsettings.example.json"
-  IfErrors failed
-  ClearErrors
-  CreateDirectory "$APPDATA\WebAssistant\logs"
-  IfErrors failed
-  ClearErrors
-  CreateDirectory "$APPDATA\WebAssistant\data"
   IfErrors failed
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -227,6 +273,8 @@ Section "Uninstall"
   !include "check-dirs.nsh"
   !insertmacro CheckDirectory "$APPDATA\WebAssistant"
   !insertmacro CheckDirectory "$APPDATA\WebAssistant\config"
+  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
+  !insertmacro CheckFile "$INSTDIR\WebAssistant.UpgradePreflight.exe"
   SetOutPath "$INSTDIR"
   ClearErrors
   ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0
