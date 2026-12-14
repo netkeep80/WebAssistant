@@ -105,3 +105,15 @@ publish-release-version:
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: on_success
+
+# Временный изолированный опыт: не выполняется на основной ветке.
+probe-windows-nsis:
+  stage: build
+  image: "${CI_DOCKER_HUB}/webassistant-builder:${WEBASSISTANT_BUILDER_TAG}"
+  script:
+    - export WEBASSISTANT_SOURCE_SHA="$CI_COMMIT_SHA"
+    - bash build/windows/nsis/probe.sh
+  rules:
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $WEBASSISTANT_NSIS_PROBE == "1"'
+      when: on_success
+    - when: never
