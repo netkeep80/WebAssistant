@@ -127,9 +127,21 @@ public sealed class ProductAutonomyTests
                 $"Отсутствует автономный сценарий export root: {relativePath}");
         }
 
-        // Installer storage is externally authoritative, never a GitLab Job Artifact.
-        Assert.DoesNotContain("  artifacts:", pipeline, StringComparison.Ordinal);
-        Assert.DoesNotContain("expire_in:", pipeline, StringComparison.Ordinal);
+        // Промышленное хранилище остаётся внешним. Единственное временное исключение — изолированный кандидат.
+        var candidateJob = GetTopLevelYamlBlock(pipeline, "build-windows-nsis-candidate");
+        Assert.Contains("stage: build", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("if: '$CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == \"1\"'", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("when: never", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/windows/nsis/package.sh artifacts/windows-nsis-candidate", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/linux/package.sh artifacts/altlinux-candidate", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("expire_in: 1 day", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("artifacts/windows-nsis-candidate/*.exe.provenance.json", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("artifacts/altlinux-candidate/*.zip.provenance.json", candidateJob, StringComparison.Ordinal);
+        Assert.DoesNotContain("build/distribution/", candidateJob, StringComparison.Ordinal);
+        Assert.DoesNotContain("allow_failure:", candidateJob, StringComparison.Ordinal);
+        var productionPipeline = pipeline.Replace(candidateJob, "", StringComparison.Ordinal);
+        Assert.DoesNotContain("  artifacts:", productionPipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("expire_in:", productionPipeline, StringComparison.Ordinal);
         Assert.DoesNotContain("github.com", pipeline, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("netkeep80/WebAssistant", pipeline, StringComparison.OrdinalIgnoreCase);
 
@@ -310,6 +322,31 @@ public sealed class ProductAutonomyTests
         Assert.True(process.ExitCode == 0,
             $"Git version handoff failed. stdout: {await stdout}\\nstderr: {await stderr}");
         Assert.Contains("downstream version commit, idempotence, downgrade guard: PASS",
+            await stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DevelopmentRepo_NsisCandidate_UsesExactSeedAndEvidenceAndFailsClosed()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var script = Path.Combine(FindRepositoryRoot(), "tests", "distribution", "nsis-candidate.test.sh");
+        var info = new ProcessStartInfo("bash")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        info.ArgumentList.Add(script);
+        using var process = Process.Start(info) ??
+            throw new InvalidOperationException("Не удалось запустить тест упаковки NSIS.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) { process.Kill(entireProcessTree: true); throw; }
+        Assert.True(process.ExitCode == 0,
+            $"NSIS candidate orchestration failed. stdout: {await stdout}\\nstderr: {await stderr}");
+        Assert.Contains("NSIS candidate packaging orchestration with mocked tools: PASS",
             await stdout, StringComparison.Ordinal);
     }
 

@@ -1,0 +1,314 @@
+Unicode true
+!include "MUI2.nsh"
+!include "LogicLib.nsh"
+!include "x64.nsh"
+!include "metadata.nsh"
+
+!if ${NSIS_PTR_SIZE} != 4
+  !error "A2a requires x86 NSIS stub."
+!endif
+Name "${WA_NAME}"
+Caption "${WA_NAME} — кандидат NSIS A2a"
+OutFile "${WA_ARTIFACT}"
+InstallDir "$PROGRAMFILES64\WebAssistant"
+RequestExecutionLevel admin
+CRCCheck force
+SetCompressor /SOLID lzma
+AllowSkipFiles off
+VIProductVersion "${WA_VERSION}.0"
+VIAddVersionKey /LANG=1049 "ProductName" "${WA_NAME}"
+VIAddVersionKey /LANG=1049 "FileDescription" "${WA_DESCRIPTION}"
+VIAddVersionKey /LANG=1049 "CompanyName" "${WA_COMPANY}"
+VIAddVersionKey /LANG=1049 "LegalCopyright" "${WA_COPYRIGHT}"
+VIAddVersionKey /LANG=1049 "FileVersion" "${WA_VERSION}"
+VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
+
+!define MUI_ICON "branding\webassistant-icon.ico"
+!define MUI_UNICON "branding\webassistant-icon.ico"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "Russian"
+!define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebAssistant.NSIS"
+
+!macro RequireAbsent PATH
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0 ?e'
+  Pop $1
+  ${If} $0 != -1
+    Goto failed
+  ${EndIf}
+  ${If} $1 != 2
+  ${AndIf} $1 != 3
+    Goto failed
+  ${EndIf}
+!macroend
+
+; Не обходить reparse point. Отсутствие каталога допустимо при повторе.
+!macro CheckDirectory PATH
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0 ?e'
+  Pop $1
+  ${If} $0 == -1
+    ${If} $1 != 2
+    ${AndIf} $1 != 3
+      Goto failed
+    ${EndIf}
+  ${Else}
+    IntOp $2 $0 & 0x410
+    ${If} $2 != 0x10
+      Goto failed
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro RemoveDirectory PATH
+  !insertmacro CheckDirectory "${PATH}"
+  ${If} $0 != -1
+    ClearErrors
+    RMDir "${PATH}"
+    IfErrors failed
+  ${EndIf}
+!macroend
+
+; Атомарное создание с DACL: существующий объект не принимается.
+; SECURITY_ATTRIBUTES x86: 12 байт. D:P исключает наследование лишних прав.
+!macro CreateProtectedDirectory PATH SDDL
+  System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "${SDDL}", i 1, *p .r1, p 0) i .r0'
+  ${If} $0 == 0
+    Goto failed
+  ${EndIf}
+  System::Call '*(i 12, p r1, i 0) p .r2'
+  ${If} $2 == 0
+    System::Call 'kernel32::LocalFree(p r1) p'
+    Goto failed
+  ${EndIf}
+  System::Call 'kernel32::CreateDirectoryW(w "${PATH}", p r2) i .r0'
+  System::Free $2
+  System::Call 'kernel32::LocalFree(p r1) p'
+  ${If} $0 == 0
+    Goto failed
+  ${EndIf}
+!macroend
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    Goto failed
+  ${EndIf}
+  SetRegView 64
+  SetShellVarContext all
+  ; Игнорируем /D: технический каталог не настраивается.
+  StrCpy $INSTDIR "$PROGRAMFILES64\WebAssistant"
+  !insertmacro RequireAbsent "$INSTDIR"
+  !insertmacro RequireAbsent "$APPDATA\WebAssistant"
+  ClearErrors
+  ReadRegStr $0 HKLM "${ARP}" "InstallLocation"
+  ${IfNot} ${Errors}
+    Goto failed
+  ${EndIf}
+  ClearErrors
+  ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0
+  IfErrors failed
+  ${If} $0 != 1060
+    Goto failed
+  ${EndIf}
+  Return
+failed:
+  SetErrorLevel 1
+  MessageBox MB_OK|MB_ICONSTOP "A2a: допустима только чистая x64 Windows VM без службы и каталогов WebAssistant." /SD IDOK
+  Abort
+FunctionEnd
+
+Section "WebAssistant"
+  !insertmacro CreateProtectedDirectory "$INSTDIR" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+  !insertmacro CreateProtectedDirectory "$APPDATA\WebAssistant" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  File /r "app/*"
+  IfErrors failed
+  ClearErrors
+  SetOutPath "$APPDATA\WebAssistant\config"
+  SetOverwrite off
+  File "config/appsettings.json"
+  IfErrors failed
+  SetOverwrite on
+  ClearErrors
+  File "config/appsettings.example.json"
+  IfErrors failed
+  ClearErrors
+  CreateDirectory "$APPDATA\WebAssistant\logs"
+  IfErrors failed
+  ClearErrors
+  CreateDirectory "$APPDATA\WebAssistant\data"
+  IfErrors failed
+  ClearErrors
+  SetOutPath "$INSTDIR"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  IfErrors failed
+
+  ClearErrors
+  WriteRegStr HKLM "${ARP}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${ARP}" "DisplayName" "${WA_NAME}"
+  WriteRegStr HKLM "${ARP}" "DisplayVersion" "${WA_VERSION}"
+  WriteRegStr HKLM "${ARP}" "Publisher" "${WA_COMPANY}"
+  WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\WebAssistant.exe"
+  WriteRegStr HKLM "${ARP}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${ARP}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${ARP}" "NoModify" 1
+  WriteRegDWORD HKLM "${ARP}" "NoRepair" 1
+  IfErrors failed
+
+  ClearErrors
+  ExecWait '"$SYSDIR\sc.exe" create WebAssistant binPath= "\"$INSTDIR\WebAssistant.exe\"" start= auto DisplayName= "${WA_NAME}"' $0
+  IfErrors failed
+  ${If} $0 != 0
+    Goto failed
+  ${EndIf}
+  ; Проверяем точное quoting до запуска привилегированного процесса.
+  ClearErrors
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\WebAssistant" "ImagePath"
+  IfErrors failed
+  ${If} $0 != '"$INSTDIR\WebAssistant.exe"'
+    Goto failed
+  ${EndIf}
+  ClearErrors
+  ExecWait '"$SYSDIR\sc.exe" description WebAssistant "${WA_DESCRIPTION}"' $0
+  IfErrors failed
+  ${If} $0 != 0
+    Goto failed
+  ${EndIf}
+  ClearErrors
+  ExecWait '"$SYSDIR\net.exe" start WebAssistant' $0
+  IfErrors failed
+  ${If} $0 != 0
+    Goto failed
+  ${EndIf}
+  SetErrorLevel 0
+  Goto done
+failed:
+  DetailPrint "A2a: установка не завершена. Автоматический rollback не реализован."
+  SetErrorLevel 1
+  MessageBox MB_OK|MB_ICONSTOP "Ошибка установки. Не удаляйте данные. Для A2a восстановите чистый снимок тестовой VM." /SD IDOK
+  Abort
+done:
+SectionEnd
+
+Function un.onInit
+  ${IfNot} ${RunningX64}
+    Goto failed
+  ${EndIf}
+  SetRegView 64
+  SetShellVarContext all
+  ${If} $INSTDIR != "$PROGRAMFILES64\WebAssistant"
+    Goto failed
+  ${EndIf}
+  !insertmacro CheckDirectory "$INSTDIR"
+  ClearErrors
+  ReadRegStr $0 HKLM "${ARP}" "InstallLocation"
+  IfErrors failed
+  ${If} $0 != "$INSTDIR"
+    Goto failed
+  ${EndIf}
+  ClearErrors
+  ReadRegStr $0 HKLM "${ARP}" "DisplayVersion"
+  IfErrors failed
+  ${If} $0 != "${WA_VERSION}"
+    Goto failed
+  ${EndIf}
+  Return
+failed:
+  SetErrorLevel 1
+  MessageBox MB_OK|MB_ICONSTOP "Не подтверждена идентичность установки NSIS." /SD IDOK
+  Abort
+FunctionEnd
+
+Section "Uninstall"
+  !insertmacro CheckDirectory "$INSTDIR"
+  !include "check-dirs.nsh"
+  !insertmacro CheckDirectory "$APPDATA\WebAssistant"
+  !insertmacro CheckDirectory "$APPDATA\WebAssistant\config"
+  SetOutPath "$INSTDIR"
+  ClearErrors
+  ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0
+  IfErrors failed
+  ${If} $0 == 0
+    ClearErrors
+    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\WebAssistant" "ImagePath"
+    IfErrors failed
+    ${If} $0 != '"$INSTDIR\WebAssistant.exe"'
+      Goto failed
+    ${EndIf}
+    ; Штатная остановка service/worker из действующей реализации.
+    ClearErrors
+    ExecWait '"$INSTDIR\WebAssistant.UpgradePreflight.exe"' $0
+    IfErrors failed
+    ${If} $0 != 0
+      Goto failed
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$SYSDIR\sc.exe" delete WebAssistant' $0
+    IfErrors failed
+    ${If} $0 != 0
+      Goto failed
+    ${EndIf}
+    StrCpy $R0 30
+wait_service:
+    ClearErrors
+    ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0
+    IfErrors failed
+    ${If} $0 == 1060
+      Goto remove_payload
+    ${EndIf}
+    ${If} $0 != 0
+    ${AndIf} $0 != 1072
+      Goto failed
+    ${EndIf}
+    IntOp $R0 $R0 - 1
+    ${If} $R0 == 0
+      Goto failed
+    ${EndIf}
+    Sleep 1000
+    Goto wait_service
+  ${ElseIf} $0 != 1060
+    Goto failed
+  ${EndIf}
+
+remove_payload:
+  SetOutPath "$SYSDIR"
+  !include "remove-files.nsh"
+  !include "remove-dirs.nsh"
+  ; Не удаляем чужие файлы, оставляем uninstaller при неизвестном остатке.
+  ClearErrors
+  FindFirst $0 $1 "$INSTDIR\*"
+  IfErrors failed
+scan_root:
+  ${If} $1 != "."
+  ${AndIf} $1 != ".."
+  ${AndIf} $1 != "uninstall.exe"
+    FindClose $0
+    Goto failed
+  ${EndIf}
+  ClearErrors
+  FindNext $0 $1
+  IfErrors root_clear
+  Goto scan_root
+root_clear:
+  FindClose $0
+  ClearErrors
+  Delete "$INSTDIR\uninstall.exe"
+  IfErrors failed
+  ClearErrors
+  RMDir "$INSTDIR"
+  IfErrors failed
+  ClearErrors
+  DeleteRegKey HKLM "${ARP}"
+  IfErrors failed
+  ; ProgramData/config, logs и data не удаляются.
+  SetErrorLevel 0
+  Goto done
+failed:
+  SetErrorLevel 1
+  MessageBox MB_OK|MB_ICONSTOP "Удаление не завершено. Конфигурация и данные сохранены. Проверьте службу и файлы." /SD IDOK
+  Abort
+done:
+SectionEnd
