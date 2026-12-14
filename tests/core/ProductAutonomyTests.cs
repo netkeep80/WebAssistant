@@ -130,8 +130,17 @@ public sealed class ProductAutonomyTests
         // Промышленное хранилище остаётся внешним. Единственное временное исключение — изолированный кандидат.
         var candidateJob = GetTopLevelYamlBlock(pipeline, "build-windows-nsis-candidate");
         Assert.Contains("stage: build", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("if: '$CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == \"1\"'", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("when: never", candidateJob, StringComparison.Ordinal);
+        Assert.Contains("if: '$CI_COMMIT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == \"1\"'", candidateJob, StringComparison.Ordinal);
+        Assert.EndsWith("    - when: never", candidateJob.TrimEnd(), StringComparison.Ordinal);
+        // Candidate mode on the default branch must never publish or initialize storage.
+        foreach (var job in new[] { "prepare-release-storage", "create-release-config-variable",
+                     "build-altlinux-release", "publish-release-version" })
+        {
+            var block = GetTopLevelYamlBlock(pipeline, job).Replace("\r\n", "\n", StringComparison.Ordinal);
+            Assert.Contains(
+                "  rules:\n    - if: '$WEBASSISTANT_NSIS_CANDIDATE == \"1\"'\n      when: never\n" +
+                "    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", block, StringComparison.Ordinal);
+        }
         Assert.Contains("bash build/windows/nsis/package.sh artifacts/windows-nsis-candidate", candidateJob, StringComparison.Ordinal);
         Assert.Contains("bash build/linux/package.sh artifacts/altlinux-candidate", candidateJob, StringComparison.Ordinal);
         Assert.Contains("expire_in: 1 day", candidateJob, StringComparison.Ordinal);
