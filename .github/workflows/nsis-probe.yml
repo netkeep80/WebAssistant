@@ -31,7 +31,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nsis=3.09-4ubuntu1
           dpkg-query -W nsis nsis-common
-          dotnet --info
       - name: Build non-installable Windows probe on Linux
         shell: bash
         env:
@@ -41,4 +40,7 @@ jobs:
           root="$RUNNER_TEMP/nsis-probe-export"
           mkdir -p "$root"
           cp -a webassist/. "$root/"
-          bash "$root/build/windows/nsis/probe.sh"
+          cd "$root"
+          printf '%s\n' '{"sdk":{"version":"10.0.403","rollForward":"disable"}}' > global.json
+          dotnet --info
+          bash build/windows/nsis/probe.sh
