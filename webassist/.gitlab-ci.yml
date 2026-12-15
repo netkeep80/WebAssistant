@@ -9,6 +9,40 @@ variables:
   WEBASSISTANT_BUILDER_TAG: "dotnet-10.0.403-v1"
   WEBASSISTANT_ALLOW_DOTNET_BOOTSTRAP: "0"
 
+# Подготовка инструментария продукта; не зависит от создаваемого образа.
+build-webassistant-builder:
+  stage: utility-tasks
+  image: "${CI_DOCKER_HUB}/docker:24.0.2-with-utils"
+  services:
+    - name: "${CI_DOCKER_HUB}/docker:24.0.2-dind"
+      alias: docker
+  script:
+    - |
+      set -eu
+      : "${CI_DOCKER_HUB:?CI_DOCKER_HUB is required}"
+      : "${CI_DOCKER_HUB_TOKEN:?CI_DOCKER_HUB_TOKEN is required}"
+      : "${CI_DOCKER_HUB_SECRET:?CI_DOCKER_HUB_SECRET is required}"
+      printf '%s' "$CI_DOCKER_HUB_SECRET" | docker login --username "$CI_DOCKER_HUB_TOKEN" --password-stdin "$CI_DOCKER_HUB"
+      image="${CI_DOCKER_HUB}/webassistant-builder:dotnet-10.0.403-v2"
+      # Только Dockerfile передаётся Docker daemon, без private product config.
+      docker build --pull --platform linux/amd64 -t "$image" - < Dockerfile-webassistant-builder
+      docker run --rm "$image" bash -ec '
+        test "$(dotnet --version)" = 10.0.403
+        for tool in bash curl git zip sha256sum base64 stat realpath jq ssh ssh-agent ssh-add tar find sort cmp diff mv mktemp makensis; do
+          command -v "$tool"
+        done
+        test "$(dpkg-query -W -f=\${Version} nsis)" = 3.09-4ubuntu1
+        makensis -VERSION
+      '
+      docker push "$image"
+  rules:
+    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true
+    - when: never
+
 prepare-release-storage:
   stage: utility-tasks
   image: "${CI_DOCKER_HUB}/webassistant-builder:${WEBASSISTANT_BUILDER_TAG}"
