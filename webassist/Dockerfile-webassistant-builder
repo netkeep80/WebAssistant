@@ -1,0 +1,29 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0.403
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN set -eux; \
+    . /etc/os-release; \
+    test "$ID" = ubuntu; \
+    test "$VERSION_ID" = 24.04; \
+    test "$(dpkg --print-architecture)" = amd64; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        bash \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        openssh-client \
+        tar \
+        zip \
+        nsis=3.09-4ubuntu1; \
+    rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    test "$(dotnet --version)" = 10.0.403; \
+    for tool in bash curl git zip sha256sum base64 stat realpath jq ssh ssh-agent ssh-add tar find sort cmp diff mv mktemp makensis; do \
+        command -v "$tool"; \
+    done; \
+    test "$(dpkg-query -W -f='${Version}' nsis)" = 3.09-4ubuntu1; \
+    makensis -VERSION

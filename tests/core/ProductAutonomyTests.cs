@@ -33,6 +33,29 @@ public sealed class ProductAutonomyTests
             .ToArray();
         Assert.Equal(new[] { "utility-tasks", "build", "publish" }, stages);
 
+        var builderJob = GetTopLevelYamlBlock(pipeline, "build-webassistant-builder");
+        Assert.Contains("stage: utility-tasks", builderJob, StringComparison.Ordinal);
+        Assert.Contains("when: manual", builderJob, StringComparison.Ordinal);
+        Assert.Contains("allow_failure: true", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker:24.0.2-with-utils", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker:24.0.2-dind", builderJob, StringComparison.Ordinal);
+        Assert.Contains("--password-stdin", builderJob, StringComparison.Ordinal);
+        Assert.Contains("/webassistant-builder:dotnet-10.0.403-v2", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker build --pull --platform linux/amd64 -t \"$image\" - < Dockerfile-webassistant-builder", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker run --rm \"$image\"", builderJob, StringComparison.Ordinal);
+        Assert.Contains("makensis -VERSION", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker push \"$image\"", builderJob, StringComparison.Ordinal);
+        Assert.True(builderJob.IndexOf("docker run --rm", StringComparison.Ordinal) <
+                    builderJob.IndexOf("docker push", StringComparison.Ordinal));
+        Assert.DoesNotContain("build/distribution/", builderJob, StringComparison.Ordinal);
+        var dockerfile = File.ReadAllText(Path.Combine(productRoot, "Dockerfile-webassistant-builder"));
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/sdk:10.0.403", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("nsis=3.09-4ubuntu1", dockerfile, StringComparison.Ordinal);
+        Assert.Contains("makensis -VERSION", dockerfile, StringComparison.Ordinal);
+        // Check Dockerfile instructions, not substrings of shell tool names (e.g. ssh-add).
+        Assert.DoesNotMatch(@"(?im)^[ \t]*(?:COPY|ADD)(?:[ \t]|$)", dockerfile);
+        Assert.DoesNotContain("wine", dockerfile, StringComparison.OrdinalIgnoreCase);
+
         var buildJob = GetTopLevelYamlBlock(pipeline, "build-altlinux-release");
         var publishJob = GetTopLevelYamlBlock(pipeline, "publish-release-version");
 
@@ -133,7 +156,7 @@ public sealed class ProductAutonomyTests
         Assert.Contains("if: '$CI_COMMIT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == \"1\"'", candidateJob, StringComparison.Ordinal);
         Assert.EndsWith("    - when: never", candidateJob.TrimEnd(), StringComparison.Ordinal);
         // Candidate mode on the default branch must never publish or initialize storage.
-        foreach (var job in new[] { "prepare-release-storage", "create-release-config-variable",
+        foreach (var job in new[] { "build-webassistant-builder", "prepare-release-storage", "create-release-config-variable",
                      "build-altlinux-release", "publish-release-version" })
         {
             var block = GetTopLevelYamlBlock(pipeline, job).Replace("\r\n", "\n", StringComparison.Ordinal);
