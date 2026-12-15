@@ -50,11 +50,41 @@ description="$(decode "${meta[fileDescriptionBase64]}")"
 company="$(decode "${meta[companyNameBase64]}")"
 copyright="$(decode "${meta[copyrightBase64]}")"
 [[ "$basename" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || fail "Некорректный basename."
-# A2a: не подставлять произвольные NSIS directives. Полное кодирование — A2b.
+# Строки уже валидированы общим resolver. Не допускаем физические переносы строк.
 for value in "$name" "$description" "$company" "$copyright"; do
-    [[ -n "$value" && "$value" != *'$'* && "$value" != *'"'* && "$value" != *'\'* && "$value" != *$'\x60'* && "$value" != *$'\x27'* && "$value" != *$'\n'* && "$value" != *$'\r'* ]] ||
-        fail "A2a не поддерживает сложное экранирование product metadata."
+    [[ -n "$value" && ! "$value" =~ [[:cntrl:]] ]] || fail "Некорректный metadata literal."
 done
+# NSIS 3.09: препроцессор сначала раскрывает U+24, затем разбирает кавычки.
+# Генерируем непосредственно команды, не !define с повторным раскрытием значения.
+# В PE сохраняется один $, в runtime strings $$ компилируется в один $.
+nsis_literal() {
+    local kind="$1" value="$2" i ch
+    for ((i=0; i<${#value}; i++)); do
+        ch="${value:i:1}"
+        case "$ch" in
+            '$')
+                printf '%s' '${U+24}'
+                if [[ "$kind" == runtime ]]; then printf '%s' '${U+24}'; fi;;
+            '"'|$'\x27'|$'\x60') printf '%s%s' '${U+24}\' "$ch";;
+            *) printf '%s' "$ch";;
+        esac
+    done
+}
+# Один Windows argv: слеши перед кавычкой удваиваются плюс escape,
+# перед закрывающей кавычкой — удваиваются. Не вызываем cmd.exe.
+windows_arg() {
+    local value="$1" i ch slashes=''
+    printf '"'
+    for ((i=0; i<${#value}; i++)); do
+        ch="${value:i:1}"
+        case "$ch" in
+            \\) slashes+='\' ;;
+            '"') printf '%s%s\\"' "$slashes" "$slashes"; slashes='' ;;
+            *) printf '%s%s' "$slashes" "$ch"; slashes='' ;;
+        esac
+    done
+    printf '%s%s"' "$slashes" "$slashes"
+}
 export ProductApplicationName="$name" ProductDisplayName="$name" ProductFileDescription="$description" ProductCompanyName="$company" ProductCopyright="$copyright"
 artifact="$basename-win-x64-nsis-$version.exe"
 for f in "$artifact" "$artifact.sha256" "$artifact.provenance.json"; do
@@ -116,13 +146,24 @@ while IFS= read -r -d '' dir; do
     printf '  !insertmacro RemoveDirectory "$INSTDIR\\%s"\n' "$win" >> "$work/remove-dirs.nsh"
 done < "$work/dirs"
 {
-    printf '!define WA_NAME "%s"\n' "$name"
-    printf '!define WA_DESCRIPTION "%s"\n' "$description"
-    printf '!define WA_COMPANY "%s"\n' "$company"
-    printf '!define WA_COPYRIGHT "%s"\n' "$copyright"
     printf '!define WA_VERSION "%s"\n' "$version"
     printf '!define WA_ARTIFACT "%s"\n' "$artifact"
+    printf 'Name "%s"\n' "$(nsis_literal runtime "$name")"
+    printf 'Caption "%s — кандидат NSIS"\n' "$(nsis_literal runtime "$name")"
 } > "$work/metadata.nsh"
+{
+    printf 'VIAddVersionKey /LANG=1049 "ProductName" "%s"\n' "$(nsis_literal pe "$name")"
+    printf 'VIAddVersionKey /LANG=1049 "FileDescription" "%s"\n' "$(nsis_literal pe "$description")"
+    printf 'VIAddVersionKey /LANG=1049 "CompanyName" "%s"\n' "$(nsis_literal pe "$company")"
+    printf 'VIAddVersionKey /LANG=1049 "LegalCopyright" "%s"\n' "$(nsis_literal pe "$copyright")"
+} > "$work/metadata-version.nsh"
+{
+    printf '  StrCpy $R1 "%s"\n' "$(nsis_literal runtime "$(windows_arg "$name")")"
+    printf '  StrCpy $R2 "%s"\n' "$(nsis_literal runtime "$(windows_arg "$description")")"
+    printf '  StrCpy $R3 "%s"\n' "$(nsis_literal runtime "$name")"
+    printf '  StrCpy $R4 "%s"\n' "$(nsis_literal runtime "$description")"
+    printf '  StrCpy $R5 "%s"\n' "$(nsis_literal runtime "$company")"
+} > "$work/metadata-runtime.nsh"
 cp -- "$root/build/windows/nsis/installer.nsi" "$work/installer.nsi"
 (cd "$work" && makensis -V2 -INPUTCHARSET UTF8 installer.nsi)
 [[ -s "$work/$artifact" && "$(od -An -tx1 -N2 "$work/$artifact" | tr -d '[:space:]')" == 4d5a ]] || fail "NSIS EXE не сформирован."
@@ -131,4 +172,4 @@ bash "$root/build/common/write-provenance.sh" "$work/$artifact" "$version" "${WE
 for f in "$artifact" "$artifact.sha256" "$artifact.provenance.json"; do
     ln -- "$work/$f" "$out/$f"
 done
-printf 'NSIS A2a: %s; SDK=%s; makensis=%s; установка NOT RUN\n' "$artifact" "$sdk" "$nsis_version"
+printf 'NSIS A2b: %s; SDK=%s; makensis=%s; установка NOT RUN\n' "$artifact" "$sdk" "$nsis_version"

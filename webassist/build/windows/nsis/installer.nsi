@@ -7,8 +7,6 @@ Unicode true
 !if ${NSIS_PTR_SIZE} != 4
   !error "A2a requires x86 NSIS stub."
 !endif
-Name "${WA_NAME}"
-Caption "${WA_NAME} — кандидат NSIS A2a"
 OutFile "${WA_ARTIFACT}"
 InstallDir "$PROGRAMFILES64\WebAssistant"
 RequestExecutionLevel admin
@@ -16,12 +14,6 @@ CRCCheck force
 SetCompressor /SOLID lzma
 AllowSkipFiles off
 VIProductVersion "${WA_VERSION}.0"
-VIAddVersionKey /LANG=1049 "ProductName" "${WA_NAME}"
-VIAddVersionKey /LANG=1049 "FileDescription" "${WA_DESCRIPTION}"
-VIAddVersionKey /LANG=1049 "CompanyName" "${WA_COMPANY}"
-VIAddVersionKey /LANG=1049 "LegalCopyright" "${WA_COPYRIGHT}"
-VIAddVersionKey /LANG=1049 "FileVersion" "${WA_VERSION}"
-VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 
 !define MUI_ICON "branding\webassistant-icon.ico"
 !define MUI_UNICON "branding\webassistant-icon.ico"
@@ -31,6 +23,9 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Russian"
+!include "metadata-version.nsh"
+VIAddVersionKey /LANG=1049 "FileVersion" "${WA_VERSION}"
+VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebAssistant.NSIS"
 
 !macro RequireAbsent PATH
@@ -192,11 +187,12 @@ Section "WebAssistant"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   IfErrors failed
 
+  !include "metadata-runtime.nsh"
   ClearErrors
   WriteRegStr HKLM "${ARP}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${ARP}" "DisplayName" "${WA_NAME}"
+  WriteRegStr HKLM "${ARP}" "DisplayName" "$R3"
   WriteRegStr HKLM "${ARP}" "DisplayVersion" "${WA_VERSION}"
-  WriteRegStr HKLM "${ARP}" "Publisher" "${WA_COMPANY}"
+  WriteRegStr HKLM "${ARP}" "Publisher" "$R5"
   WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\WebAssistant.exe"
   WriteRegStr HKLM "${ARP}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${ARP}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -205,7 +201,7 @@ Section "WebAssistant"
   IfErrors failed
 
   ClearErrors
-  ExecWait '"$SYSDIR\sc.exe" create WebAssistant binPath= "\"$INSTDIR\WebAssistant.exe\"" start= auto DisplayName= "${WA_NAME}"' $0
+  ExecWait '"$SYSDIR\sc.exe" create WebAssistant binPath= "\"$INSTDIR\WebAssistant.exe\"" start= auto DisplayName= $R1' $0
   IfErrors failed
   ${If} $0 != 0
     Goto failed
@@ -218,11 +214,22 @@ Section "WebAssistant"
     Goto failed
   ${EndIf}
   ClearErrors
-  ExecWait '"$SYSDIR\sc.exe" description WebAssistant "${WA_DESCRIPTION}"' $0
+  ExecWait '"$SYSDIR\sc.exe" description WebAssistant $R2' $0
   IfErrors failed
   ${If} $0 != 0
     Goto failed
   ${EndIf}
+  ; Проверяем точность metadata SCM до запуска службы, без нормализации/обрезки.
+  ClearErrors
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\WebAssistant" "DisplayName"
+  IfErrors failed
+  StrCmpS $0 $R3 +2
+  Goto failed
+  ClearErrors
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\WebAssistant" "Description"
+  IfErrors failed
+  StrCmpS $0 $R4 +2
+  Goto failed
   ClearErrors
   ExecWait '"$SYSDIR\net.exe" start WebAssistant' $0
   IfErrors failed
