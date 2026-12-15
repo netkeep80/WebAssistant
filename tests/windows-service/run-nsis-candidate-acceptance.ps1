@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory = $true)][string]$ExpectedVersion,
     [Parameter(Mandatory = $true)][switch]$IsolatedTestMachine,
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedPreservedConfigSha256,
+    [string]$ExpectedEffectiveMetadataPath,
     [ValidateRange(1024, 65535)][int]$Port = 17654
 )
 
@@ -37,6 +38,21 @@ if ($artifact.Name -cne $expectedName -or $provenance.artifact -cne $artifact.Na
     $provenance.packageEntrypoint -cne 'build/windows/nsis/package.sh') {
     throw 'Не совпадает provenance NSIS candidate.'
 }
+$versionInfo = $artifact.VersionInfo
+if ($versionInfo.ProductName -cne $provenance.applicationName -or
+    $versionInfo.ProductVersion -cne $ExpectedVersion -or $versionInfo.FileVersion -cne $ExpectedVersion) {
+    throw 'PE version resources не совпадают с provenance.'
+}
+if ($ExpectedEffectiveMetadataPath) {
+    $expected = Get-Content -LiteralPath $ExpectedEffectiveMetadataPath -Raw | ConvertFrom-Json
+    if ($expected.applicationName -cne $versionInfo.ProductName -or
+        $expected.fileDescription -cne $versionInfo.FileDescription -or
+        $expected.companyName -cne $versionInfo.CompanyName -or
+        $expected.copyright -cne $versionInfo.LegalCopyright -or
+        $expected.installerBaseName -cne $provenance.installerBaseName) {
+        throw 'PE metadata отличается от ожидаемых эффективных данных.'
+    }
+}
 $install = Join-Path $env:ProgramFiles 'WebAssistant'
 $state = Join-Path $env:ProgramData 'WebAssistant'
 $config = Join-Path $state 'config\appsettings.json'
@@ -62,13 +78,16 @@ function Invoke-ExactInstaller {
     $entry = Get-ItemProperty -LiteralPath $arp
     if ($entry.DisplayVersion -cne $ExpectedVersion -or
         $entry.DisplayName -cne $provenance.applicationName -or
+        $entry.Publisher -cne $versionInfo.CompanyName -or
         $entry.InstallLocation -ne $install -or
         $entry.UninstallString -ne ('"' + $uninstaller + '"')) {
         throw 'Неверная регистрация NSIS ARP.'
     }
     $service = Get-CimInstance Win32_Service -Filter "Name='WebAssistant'"
-    if ($service.PathName -ne ('"' + (Join-Path $install 'WebAssistant.exe') + '"')) {
-        throw 'Неверная идентичность SCM ImagePath.'
+    if ($service.PathName -ne ('"' + (Join-Path $install 'WebAssistant.exe') + '"') -or
+        $service.DisplayName -cne $versionInfo.ProductName -or
+        $service.Description -cne $versionInfo.FileDescription) {
+        throw 'Неверная идентичность SCM ImagePath/display name/description.'
     }
     & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $ExpectedVersion
 }

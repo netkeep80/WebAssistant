@@ -11,6 +11,14 @@ cp "$root/webassist/build/common/"{write-provenance.sh,default-appsettings.json,
 printf '0.3.105\n' > "$product/VERSION"
 bash -n "$product/build/windows/nsis/package.sh"
 export FIXTURE_PRODUCT="$product"
+export FIXTURE_METADATA='Тест "имя" '\''апостроф'\'' `метка` $INSTDIR ${WA_VERSION} $%PATH% $(^Name) $$ $\n \" конец\'
+# Опционально используем реальный компилятор и настоящий ICO (фиктивный payload не устанавливать).
+if [[ "${NSIS_NATIVE_COMPILER:-0}" == 1 ]]; then
+    export REAL_MAKENSIS="$(command -v makensis)" REAL_DOTNET="$(command -v dotnet)" FIXTURE_SOURCE="$root"
+    test -x "$REAL_MAKENSIS" && test -x "$REAL_DOTNET"
+else
+    unset REAL_MAKENSIS REAL_DOTNET
+fi
 
 # Подменяем только внешние инструменты; producer, provenance и файловая система реальные.
 cat > "$tmp/bin/dotnet" <<'DOTNET'
@@ -37,12 +45,13 @@ done
 case "$project" in
     *ProductMetadataResolver*)
         name=WebAssistant
-        [[ "${MOCK_MODE:-}" != metadata ]] || name='bad"$value'
+        [[ "${MOCK_MODE:-}" != metadata ]] || name="$FIXTURE_METADATA"
+        [[ "${MOCK_MODE:-}" != control ]] || name=$'bad\n!error injected'
         {
             echo metadataMode=defaults
             for key in applicationName installerBaseName fileDescription companyName copyright; do
                 value=WebAssistant
-                [[ "$key" != applicationName ]] || value="$name"
+                [[ "$key" == installerBaseName ]] || value="$name"
                 printf '%sBase64=%s\n' "$key" "$(printf '%s' "$value" | base64 -w0)"
             done
             printf 'metadataInputSha256=%064d\neffectiveMetadataSha256=%064d\n' 0 0
@@ -50,9 +59,16 @@ case "$project" in
     *UpgradePreflight*)
         printf 'MZpreflight' > "$out/WebAssistant.UpgradePreflight.exe";;
     *IconGenerator*)
-        printf 'ico' > "$ico"
-        printf 'logo' > "$logo";;
+        if [[ -n "${REAL_DOTNET:-}" ]]; then
+            "$REAL_DOTNET" run --project "$FIXTURE_SOURCE/webassist/build/windows/installer/branding/WebAssistant.IconGenerator/WebAssistant.IconGenerator.csproj" --configuration Release -- --input "$FIXTURE_SOURCE/webassist/build/windows/installer/branding/webassistant-icon.svg" --ico "$ico" --logo "$logo"
+        else
+            printf 'ico' > "$ico"
+            printf 'logo' > "$logo"
+        fi;;
     *WebAssistant.csproj)
+        if [[ "${MOCK_MODE:-}" == metadata ]]; then
+            [[ "$ProductApplicationName" == "$FIXTURE_METADATA" && "$ProductFileDescription" == "$FIXTURE_METADATA" && "$ProductCompanyName" == "$FIXTURE_METADATA" && "$ProductCopyright" == "$FIXTURE_METADATA" ]]
+        fi
         mkdir -p "$out/runtimes/win-x64/native"
         printf 'MZapp' > "$out/WebAssistant.exe"
         printf 'DLL' > "$out/runtimes/win-x64/native/dependency.dll"
@@ -71,6 +87,7 @@ cat > "$tmp/bin/makensis" <<'MAKENSIS'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == -VERSION ]]; then
+    if [[ -n "${REAL_MAKENSIS:-}" ]]; then exec "$REAL_MAKENSIS" -VERSION; fi
     echo v3.09-4
     exit 0
 fi
@@ -99,10 +116,21 @@ grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings
 grep -Fq '!insertmacro CheckFreeInstallation' installer.nsi
 ! grep -iFq 'msiexec' installer.nsi
 ! grep -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi
+if [[ "${MOCK_MODE:-}" == metadata ]]; then
+    grep -Fxq -- 'Name "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}${U+24}INSTDIR ${U+24}${U+24}{WA_VERSION} ${U+24}${U+24}%PATH% ${U+24}${U+24}(^Name) ${U+24}${U+24}${U+24}${U+24} ${U+24}${U+24}\n \${U+24}\" конец\"' metadata.nsh
+    grep -Fxq -- 'VIAddVersionKey /LANG=1049 "ProductName" "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}INSTDIR ${U+24}{WA_VERSION} ${U+24}%PATH% ${U+24}(^Name) ${U+24}${U+24} ${U+24}\n \${U+24}\" конец\"' metadata-version.nsh
+    grep -Fxq -- 'VIAddVersionKey /LANG=1049 "LegalCopyright" "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}INSTDIR ${U+24}{WA_VERSION} ${U+24}%PATH% ${U+24}(^Name) ${U+24}${U+24} ${U+24}\n \${U+24}\" конец\"' metadata-version.nsh
+    grep -Fxq -- '  StrCpy $R1 "${U+24}\"Тест \${U+24}\"имя\${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}${U+24}INSTDIR ${U+24}${U+24}{WA_VERSION} ${U+24}${U+24}%PATH% ${U+24}${U+24}(^Name) ${U+24}${U+24}${U+24}${U+24} ${U+24}${U+24}\n \\\${U+24}\" конец\\${U+24}\""' metadata-runtime.nsh
+    grep -Fxq -- '  StrCpy $R3 "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}${U+24}INSTDIR ${U+24}${U+24}{WA_VERSION} ${U+24}${U+24}%PATH% ${U+24}${U+24}(^Name) ${U+24}${U+24}${U+24}${U+24} ${U+24}${U+24}\n \${U+24}\" конец\"' metadata-runtime.nsh
+fi
 [[ "${MOCK_MODE:-}" != compile-fail ]] || exit 17
 artifact="$(sed -n 's/^!define WA_ARTIFACT "\(.*\)"$/\1/p' metadata.nsh)"
 [[ "$artifact" == WebAssistant-win-x64-nsis-0.3.105.exe ]]
-printf 'MZmock-candidate' > "$artifact"
+if [[ -n "${REAL_MAKENSIS:-}" ]]; then
+    "$REAL_MAKENSIS" "$@"
+else
+    printf 'MZmock-candidate' > "$artifact"
+fi
 MAKENSIS
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
@@ -123,11 +151,18 @@ if bash "$producer" "$tmp/custom"; then
     exit 1
 fi
 (cd "$tmp/custom" && sha256sum -c "$artifact.sha256")
-for mode in metadata collision reserved compile-fail; do
+MOCK_MODE=metadata bash "$producer" "$tmp/metadata"
+(cd "$tmp/metadata" && sha256sum -c "$artifact.sha256")
+jq -e --arg value "$FIXTURE_METADATA" '.applicationName == $value' "$tmp/metadata/$artifact.provenance.json" >/dev/null
+for mode in control collision reserved compile-fail; do
     if MOCK_MODE="$mode" bash "$producer" "$tmp/fail-$mode"; then
         echo "Unexpected success: $mode" >&2
         exit 1
     fi
     [[ -z "$(find "$tmp/fail-$mode" -mindepth 1 -print -quit)" ]]
 done
-echo 'NSIS candidate packaging orchestration with mocked tools: PASS'
+if [[ -n "${REAL_MAKENSIS:-}" ]]; then
+    echo 'NSIS candidate native compiler with synthetic payload: PASS (not installed)'
+else
+    echo 'NSIS candidate packaging orchestration with mocked tools: PASS'
+fi
