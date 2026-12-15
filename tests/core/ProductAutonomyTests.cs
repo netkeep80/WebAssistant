@@ -52,8 +52,8 @@ public sealed class ProductAutonomyTests
         Assert.Contains("FROM mcr.microsoft.com/dotnet/sdk:10.0.403", dockerfile, StringComparison.Ordinal);
         Assert.Contains("nsis=3.09-4ubuntu1", dockerfile, StringComparison.Ordinal);
         Assert.Contains("makensis -VERSION", dockerfile, StringComparison.Ordinal);
-        Assert.DoesNotContain("COPY ", dockerfile, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("ADD ", dockerfile, StringComparison.OrdinalIgnoreCase);
+        // Check Dockerfile instructions, not substrings of shell tool names (e.g. ssh-add).
+        Assert.DoesNotMatch(@"(?im)^[ \t]*(?:COPY|ADD)(?:[ \t]|$)", dockerfile);
         Assert.DoesNotContain("wine", dockerfile, StringComparison.OrdinalIgnoreCase);
 
         var buildJob = GetTopLevelYamlBlock(pipeline, "build-altlinux-release");
