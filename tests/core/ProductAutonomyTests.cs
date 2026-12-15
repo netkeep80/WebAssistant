@@ -37,8 +37,16 @@ public sealed class ProductAutonomyTests
         Assert.Contains("stage: utility-tasks", builderJob, StringComparison.Ordinal);
         Assert.Contains("when: manual", builderJob, StringComparison.Ordinal);
         Assert.Contains("allow_failure: true", builderJob, StringComparison.Ordinal);
+        Assert.DoesNotContain("WEBASSISTANT_NSIS_CANDIDATE", builderJob, StringComparison.Ordinal);
+        Assert.Contains("if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker:24.0.2-with-utils", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker:24.0.2-dind", builderJob, StringComparison.Ordinal);
+        Assert.Contains("alias: docker", builderJob, StringComparison.Ordinal);
+        Assert.Contains("DOCKER_HOST: \"tcp://docker:2375\"", builderJob, StringComparison.Ordinal);
+        Assert.Contains("DOCKER_TLS_CERTDIR: \"\"", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker version", builderJob, StringComparison.Ordinal);
+        Assert.True(builderJob.IndexOf("docker version", StringComparison.Ordinal) <
+                    builderJob.IndexOf("docker login", StringComparison.Ordinal));
         Assert.Contains("--password-stdin", builderJob, StringComparison.Ordinal);
         Assert.Contains("/webassistant-builder:dotnet-10.0.403-v2", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker build --pull --platform linux/amd64 -t \"$image\" - < Dockerfile-webassistant-builder", builderJob, StringComparison.Ordinal);
@@ -156,7 +164,7 @@ public sealed class ProductAutonomyTests
         Assert.Contains("if: '$CI_COMMIT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == \"1\"'", candidateJob, StringComparison.Ordinal);
         Assert.EndsWith("    - when: never", candidateJob.TrimEnd(), StringComparison.Ordinal);
         // Candidate mode on the default branch must never publish or initialize storage.
-        foreach (var job in new[] { "build-webassistant-builder", "prepare-release-storage", "create-release-config-variable",
+        foreach (var job in new[] { "prepare-release-storage", "create-release-config-variable",
                      "build-altlinux-release", "publish-release-version" })
         {
             var block = GetTopLevelYamlBlock(pipeline, job).Replace("\r\n", "\n", StringComparison.Ordinal);
