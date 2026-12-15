@@ -16,12 +16,17 @@ build-webassistant-builder:
   services:
     - name: "${CI_DOCKER_HUB}/docker:24.0.2-dind"
       alias: docker
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
   script:
     - |
       set -eu
       : "${CI_DOCKER_HUB:?CI_DOCKER_HUB is required}"
       : "${CI_DOCKER_HUB_TOKEN:?CI_DOCKER_HUB_TOKEN is required}"
       : "${CI_DOCKER_HUB_SECRET:?CI_DOCKER_HUB_SECRET is required}"
+      # Проверить daemon до login: исключить клиентский fallback при недоступном DinD.
+      docker version
       printf '%s' "$CI_DOCKER_HUB_SECRET" | docker login --username "$CI_DOCKER_HUB_TOKEN" --password-stdin "$CI_DOCKER_HUB"
       image="${CI_DOCKER_HUB}/webassistant-builder:dotnet-10.0.403-v2"
       # Только Dockerfile передаётся Docker daemon, без private product config.

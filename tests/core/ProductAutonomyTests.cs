@@ -39,6 +39,12 @@ public sealed class ProductAutonomyTests
         Assert.Contains("allow_failure: true", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker:24.0.2-with-utils", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker:24.0.2-dind", builderJob, StringComparison.Ordinal);
+        Assert.Contains("alias: docker", builderJob, StringComparison.Ordinal);
+        Assert.Contains("DOCKER_HOST: \"tcp://docker:2375\"", builderJob, StringComparison.Ordinal);
+        Assert.Contains("DOCKER_TLS_CERTDIR: \"\"", builderJob, StringComparison.Ordinal);
+        Assert.Contains("docker version", builderJob, StringComparison.Ordinal);
+        Assert.True(builderJob.IndexOf("docker version", StringComparison.Ordinal) <
+                    builderJob.IndexOf("docker login", StringComparison.Ordinal));
         Assert.Contains("--password-stdin", builderJob, StringComparison.Ordinal);
         Assert.Contains("/webassistant-builder:dotnet-10.0.403-v2", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker build --pull --platform linux/amd64 -t \"$image\" - < Dockerfile-webassistant-builder", builderJob, StringComparison.Ordinal);
