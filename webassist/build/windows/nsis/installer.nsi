@@ -188,19 +188,19 @@ Section "WebAssistant"
   !insertmacro CreateProtectedDirectory "$INSTDIR" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
   ClearErrors
   SetOutPath "$INSTDIR"
-  File /r "app/*"
+  File /r "app\*"
   IfErrors failed
   !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
   ClearErrors
   SetOutPath "$APPDATA\WebAssistant\config"
   SetOverwrite off
-  File "config/appsettings.json"
+  File "config\appsettings.json"
   IfErrors failed
   SetOverwrite on
   ; Заменяем только installer-owned example. Не пишем через существующую ссылку.
   !insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"
   ClearErrors
-  File "config/appsettings.example.json"
+  File "config\appsettings.example.json"
   IfErrors failed
   ClearErrors
   SetOutPath "$INSTDIR"
