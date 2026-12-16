@@ -27,6 +27,7 @@ VIProductVersion "${WA_VERSION}.0"
 VIAddVersionKey /LANG=1049 "FileVersion" "${WA_VERSION}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebAssistant.NSIS"
+Var FailureReason
 
 ; Не обходить reparse point. Отсутствие каталога допустимо при повторе.
 !macro CheckPath PATH KIND
@@ -35,11 +36,14 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
   ${If} $0 == -1
     ${If} $1 != 2
     ${AndIf} $1 != 3
+      StrCpy $FailureReason "Не удалось проверить путь ${PATH}: Win32 $1."
       Goto failed
     ${EndIf}
   ${Else}
     IntOp $2 $0 & 0x410
-    ${If} $2 != ${KIND}
+    ; IntOp returns decimal text; compare the mask numerically, not as a string.
+    ${If} $2 <> ${KIND}
+      StrCpy $FailureReason "Недопустимый тип пути ${PATH}: атрибуты $0."
       Goto failed
     ${EndIf}
   ${EndIf}
@@ -113,16 +117,22 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "${ARP}", i 0, i 0x20119, *p .r1) i .r0'
   ${If} $0 == 0
     System::Call 'advapi32::RegCloseKey(p r1) i'
+    StrCpy $FailureReason "Найдена зарегистрированная установка NSIS."
     Goto failed
   ${EndIf}
   ${If} $0 != 2
   ${AndIf} $0 != 3
+    StrCpy $FailureReason "Ошибка проверки регистрации NSIS: Win32 $0."
     Goto failed
   ${EndIf}
   ClearErrors
   ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0
-  IfErrors failed
+  ${If} ${Errors}
+    StrCpy $FailureReason "Не удалось запустить проверку службы WebAssistant."
+    Goto failed
+  ${EndIf}
   ${If} $0 != 1060
+    StrCpy $FailureReason "Служба WebAssistant существует или недоступна: SCM $0."
     Goto failed
   ${EndIf}
 !macroend
@@ -152,11 +162,14 @@ prepare_cleanup:
   SetOutPath "$SYSDIR"
   !insertmacro RemoveKnownFile "$R6\WebAssistant.UpgradePreflight.exe"
   !insertmacro RemoveDirectory "$R6"
-  StrCmp $R7 0 +2
-  Goto failed
+  ${If} $R7 != 0
+    StrCpy $FailureReason "Не пройдена проверка прежней установки. См. WebAssistant-UpgradePreflight.log в TEMP."
+    Goto failed
+  ${EndIf}
 !macroend
 
 Function .onInit
+  StrCpy $FailureReason "Требуется Windows x64."
   ${IfNot} ${RunningX64}
     Goto failed
   ${EndIf}
@@ -169,11 +182,12 @@ Function .onInit
   Return
 failed:
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Сначала штатно удалите прежнюю установку. Требуются отсутствие службы и обычные пути программы и сохранённого состояния." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "Установка не может начаться.$\r$\n$FailureReason" /SD IDOK
   Abort
 FunctionEnd
 
 Section "WebAssistant"
+  StrCpy $FailureReason "Ошибка операции установки. Сохранённые данные не удаляются."
   ; Повторяем проверку после UI и до изменения файлов.
   !insertmacro CheckFreeInstallation
   !insertmacro CheckStatePaths
@@ -261,7 +275,7 @@ Section "WebAssistant"
 failed:
   DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. Автоматический rollback не реализован."
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Ошибка установки. Проверьте отсутствие прежней службы, владельца установки и блокировок файлов. Сохранённые данные не удаляются." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "Ошибка установки.$\r$\n$FailureReason" /SD IDOK
   Abort
 done:
 SectionEnd
