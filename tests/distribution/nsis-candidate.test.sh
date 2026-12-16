@@ -112,6 +112,11 @@ grep -Fq 'Delete "$INSTDIR\WebAssistant.UpgradePreflight.exe"' remove-files.nsh
 grep -Fq '!insertmacro CheckDirectory "$INSTDIR\runtimes\win-x64\native"' check-dirs.nsh
 grep -Fq 'RequestExecutionLevel admin' installer.nsi
 grep -Fq 'CRCCheck force' installer.nsi
+# Native Windows makensis splits File wildcards on backslashes, not forward slashes.
+# Linux makensis also accepts the documented NSIS source path syntax.
+grep -Fxq '  File /r "app\*"' installer.nsi
+grep -Fxq '  File "config\appsettings.json"' installer.nsi
+grep -Fxq '  File "config\appsettings.example.json"' installer.nsi
 # Регрессия прежней блокировки сохранённого состояния и scope удаления.
 ! grep -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
