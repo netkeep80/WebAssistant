@@ -120,6 +120,10 @@ grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"' instal
 grep -Fq 'SetOverwrite off' installer.nsi
 grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
 grep -Fq '!insertmacro CheckFreeInstallation' installer.nsi
+grep -Fq '!insertmacro PrepareResidualRoot' installer.nsi
+grep -Fq -- '--prepare-nsis-install' installer.nsi
+grep -Fq 'GetTempFileName $R6 "$PROGRAMFILES64"' installer.nsi
+! grep -Fq '!insertmacro RequireAbsent "$INSTDIR"' installer.nsi
 ! grep -iFq 'msiexec' installer.nsi
 ! grep -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi
 if [[ "${MOCK_MODE:-}" == metadata ]]; then

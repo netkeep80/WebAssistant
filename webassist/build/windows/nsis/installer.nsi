@@ -28,18 +28,6 @@ VIAddVersionKey /LANG=1049 "FileVersion" "${WA_VERSION}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebAssistant.NSIS"
 
-!macro RequireAbsent PATH
-  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0 ?e'
-  Pop $1
-  ${If} $0 != -1
-    Goto failed
-  ${EndIf}
-  ${If} $1 != 2
-  ${AndIf} $1 != 3
-    Goto failed
-  ${EndIf}
-!macroend
-
 ; Не обходить reparse point. Отсутствие каталога допустимо при повторе.
 !macro CheckPath PATH KIND
   System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0 ?e'
@@ -120,7 +108,7 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !macroend
 
 !macro CheckFreeInstallation
-  !insertmacro RequireAbsent "$INSTDIR"
+  !insertmacro CheckDirectory "$INSTDIR"
   ; Даже неполная существующая NSIS registration не принадлежит новой установке.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "${ARP}", i 0, i 0x20119, *p .r1) i .r0'
   ${If} $0 == 0
@@ -139,6 +127,34 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
   ${EndIf}
 !macroend
 
+; Existing preflight, explicit NSIS-only mode, extracted to a newly protected directory.
+; Never execute anything from the former installation tree.
+!macro PrepareResidualRoot
+  ClearErrors
+  GetTempFileName $R6 "$PROGRAMFILES64"
+  IfErrors failed
+  ClearErrors
+  Delete "$R6"
+  IfErrors failed
+  !insertmacro CreateProtectedDirectory "$R6" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+  ClearErrors
+  SetOutPath "$R6"
+  File /oname=WebAssistant.UpgradePreflight.exe "app\WebAssistant.UpgradePreflight.exe"
+  IfErrors prepare_cleanup_failed
+  ClearErrors
+  ExecWait '"$R6\WebAssistant.UpgradePreflight.exe" --prepare-nsis-install' $R7
+  IfErrors prepare_cleanup_failed
+  StrCmp $R7 0 prepare_cleanup prepare_cleanup_failed
+prepare_cleanup_failed:
+  StrCpy $R7 1
+prepare_cleanup:
+  SetOutPath "$SYSDIR"
+  !insertmacro RemoveKnownFile "$R6\WebAssistant.UpgradePreflight.exe"
+  !insertmacro RemoveDirectory "$R6"
+  StrCmp $R7 0 +2
+  Goto failed
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
     Goto failed
@@ -152,7 +168,7 @@ Function .onInit
   Return
 failed:
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "A2a: сначала штатно удалите прежнюю установку. Требуются свободный каталог программы, отсутствие службы и обычные пути сохранённого состояния." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "Сначала штатно удалите прежнюю установку. Требуются отсутствие службы и обычные пути программы и сохранённого состояния." /SD IDOK
   Abort
 FunctionEnd
 
@@ -160,6 +176,9 @@ Section "WebAssistant"
   ; Повторяем проверку после UI и до изменения файлов.
   !insertmacro CheckFreeInstallation
   !insertmacro CheckStatePaths
+  !insertmacro PrepareResidualRoot
+  ; После подготовки каталог должен быть свободен; CreateProtectedDirectory не принимает существующий объект.
+  !insertmacro CheckFreeInstallation
   ; Существующие каталоги состояния и ACL не изменяем автоматически.
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"
@@ -239,9 +258,9 @@ Section "WebAssistant"
   SetErrorLevel 0
   Goto done
 failed:
-  DetailPrint "A2a: установка не завершена. Автоматический rollback не реализован."
+  DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. Автоматический rollback не реализован."
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Ошибка установки. Не удаляйте данные. Для A2a восстановите чистый снимок тестовой VM." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "Ошибка установки. Проверьте отсутствие прежней службы, владельца установки и блокировок файлов. Сохранённые данные не удаляются." /SD IDOK
   Abort
 done:
 SectionEnd

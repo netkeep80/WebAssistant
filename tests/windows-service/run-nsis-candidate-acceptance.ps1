@@ -105,7 +105,77 @@ if ($ExpectedPreservedConfigSha256 -and
     (-not $previousHash -or $previousHash -ine $ExpectedPreservedConfigSha256)) {
     throw 'Конфигурация изменилась уже при штатном удалении MSI; NSIS не запускается.'
 }
+# Reproduce the actual ordinary-uninstall residue, plus an unknown user file.
+# These fixtures are created only after Assert-FreeInstall on the isolated VM.
+$residual = @{
+    '_win32\twaindsm.dll' = [byte[]]@(0x4D, 0x5A, 0x01)
+    'err.txt' = [byte[]]@(0x01, 0x02, 0x03)
+    'unknown.bin' = [byte[]]@(0xFF, 0x00, 0xAB)
+}
+$beforeBackups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | ForEach-Object FullName)
+New-Item -ItemType Directory -Path (Join-Path $install '_win32') -Force | Out-Null
+$residualHashes = @{}
+foreach ($relative in $residual.Keys) {
+    $file = Join-Path $install $relative
+    [IO.File]::WriteAllBytes($file, $residual[$relative])
+    $residualHashes[$relative] = Hash-File $file
+}
+function Assert-ResidualUnchanged {
+    foreach ($relative in $residualHashes.Keys) {
+        if ((Hash-File (Join-Path $install $relative)) -cne $residualHashes[$relative]) {
+            throw 'Остатки изменены при отказе.'
+        }
+    }
+    if ((Get-Service -Name WebAssistant -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $arp)) {
+        throw 'Установка изменила SCM/ARP при отказе.'
+    }
+}
+function Assert-InstallerRefuses {
+    $process = Start-Process -FilePath $artifact.FullName -ArgumentList '/S' -Wait -PassThru
+    if ($process.ExitCode -eq 0) { throw 'Установщик принял запрещённое состояние.' }
+}
+# Synthetic Burn registration with the exact stable upgrade identity, independent of branding.
+$blockedOwner = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\WebAssistant.NSIS.Acceptance.' + [Guid]::NewGuid().ToString('N')
+try {
+    New-Item -Path $blockedOwner | Out-Null
+    New-ItemProperty -LiteralPath $blockedOwner -Name BundleUpgradeCode -PropertyType MultiString -Value @('{4A3A85DA-5079-5751-BEA4-EB726EC30D60}') | Out-Null
+    Assert-InstallerRefuses
+    Assert-ResidualUnchanged
+}
+finally {
+    if (Test-Path -LiteralPath $blockedOwner) { Remove-Item -LiteralPath $blockedOwner }
+}
+# A nested junction may never be traversed or moved into a fresh payload.
+$outside = Join-Path $env:TEMP ('wa-nsis-outside-' + [Guid]::NewGuid().ToString('N'))
+$link = Join-Path $install 'outside-link'
+New-Item -ItemType Directory -Path $outside | Out-Null
+$outsideSentinel = Join-Path $outside 'sentinel.txt'
+[IO.File]::WriteAllText($outsideSentinel, 'outside')
+try {
+    New-Item -ItemType Junction -Path $link -Target $outside | Out-Null
+    Assert-InstallerRefuses
+    Assert-ResidualUnchanged
+    if ([IO.File]::ReadAllText($outsideSentinel) -cne 'outside') { throw 'Изменена цель junction.' }
+}
+finally {
+    if (Test-Path -LiteralPath $link) {
+        & cmd.exe /d /c "rmdir ""$link"""
+        if ($LASTEXITCODE -ne 0) { throw 'Не удалось убрать тестовый junction.' }
+    }
+    Remove-Item -LiteralPath $outsideSentinel
+    Remove-Item -LiteralPath $outside
+}
+
 Invoke-ExactInstaller
+$backups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | Where-Object { $_.FullName -notin $beforeBackups })
+if ($backups.Count -ne 1) { throw 'Ожидался один новый резервный каталог.' }
+$backup = $backups[0].FullName
+foreach ($relative in $residualHashes.Keys) {
+    if ((Hash-File (Join-Path $backup $relative)) -cne $residualHashes[$relative]) {
+        throw 'Не сохранены точные байты остаточного дерева.'
+    }
+}
+if (Test-Path -LiteralPath (Join-Path $install 'unknown.bin')) { throw 'Старый файл попал в новый payload.' }
 $activeHash = Hash-File $config
 if ($previousHash -and $activeHash -cne $previousHash) {
     throw 'Утрачена конфигурация после ручного удаления MSI.'
@@ -127,6 +197,9 @@ function Assert-PreservedState {
 
 Invoke-CandidateUninstall
 Assert-PreservedState
+foreach ($relative in $residualHashes.Keys) {
+    if ((Hash-File (Join-Path $backup $relative)) -cne $residualHashes[$relative]) { throw "Резервная копия изменена при uninstall." }
+}
 # Доказываем, что reinstall обновляет только example, не active config.
 [IO.File]::WriteAllText($example, 'stale example for NSIS acceptance')
 Invoke-ExactInstaller
