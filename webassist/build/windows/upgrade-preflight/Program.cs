@@ -4,7 +4,7 @@ internal static class Program
 {
     private const string DiagnosticFileName = "WebAssistant-UpgradePreflight.log";
 
-    private static async Task<int> Main()
+    private static async Task<int> Main(string[] args)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -12,6 +12,27 @@ internal static class Program
             Console.Error.WriteLine(message);
             TryWriteDiagnostic(message);
             return 1;
+        }
+
+        if (args.Length != 0 && args[0] == "--prepare-nsis-install")
+        {
+            if (args.Length != 1)
+                return 1;
+            try
+            {
+                var backup = NsisResidualInstall.Prepare();
+                var message = backup is null ? "nsis-prepare-pass root=absent" : $"nsis-prepare-pass preserved={backup}";
+                Console.WriteLine(message);
+                TryWriteDiagnostic(message);
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                var message = $"nsis-prepare-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
+                Console.Error.WriteLine(message);
+                TryWriteDiagnostic(message);
+                return 1;
+            }
         }
 
         var policy = new UpgradePreflightPolicy(
