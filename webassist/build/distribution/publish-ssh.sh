@@ -21,19 +21,30 @@ if [[ $# == 1 && "${1:-}" == --check-ci-environment ]]; then
   exit 0
 fi
 
-init_storage=0
-if [[ $# == 2 && "$1" == --init-storage ]]; then
-  init_storage=1
-  product="$2"
-else
-  [[ $# == 4 ]] || fail 'usage: publish-ssh.sh RELEASE_DIR PRODUCT VERSION SOURCE_SHA | --init-storage PRODUCT'
-  release="$1"; product="$2"; version="$3"; commit="$4"
-fi
+mode="${1:-}"
+case "$mode" in
+  --init-storage)
+    [[ $# == 2 ]] || fail 'init-storage requires product'
+    product="$2" ;;
+  --stage-platform)
+    [[ $# == 6 ]] || fail 'stage-platform requires platform, release, product, version and source'
+    platform="$2"; release="$3"; product="$4"; version="$5"; commit="$6"
+    ;;
+  --finalize-release|--cleanup-release)
+    [[ $# == 4 ]] || fail 'release operation requires product, version and source'
+    product="$2"; version="$3"; commit="$4"
+    ;;
+  *) fail 'usage: publish-ssh.sh --init-storage|--stage-platform|--finalize-release|--cleanup-release ...' ;;
+esac
 [[ "$product" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail 'invalid product'
 check_ci_environment
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ "$init_storage" == 0 ]]; then
-  bash "$script_dir/release.sh" verify "$release" "$product" "$version" "$commit"
+if [[ "$mode" != --init-storage ]]; then
+  [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'invalid release identity'
+fi
+if [[ "$mode" == --stage-platform ]]; then
+  [[ "$platform" == altlinux-x64 || "$platform" == windows-x64 ]] || fail 'invalid platform'
+  bash "$script_dir/release.sh" verify-platform "$platform" "$release" "$product" "$version" "$commit"
 fi
 
 for executable in ssh ssh-agent ssh-add mktemp; do
@@ -50,7 +61,7 @@ published=0
 agent_started=0
 cleanup() {
   if [[ -n "$stage" && "$published" != 1 ]]; then
-    ssh "${ssh_options[@]}" "$target" "bash -s -- cleanup $root_b64 $product $version $stage" < "$remote" || true
+    ssh "${ssh_options[@]}" "$target" "bash -s -- discard-platform $root_b64 $product $version $CI_PIPELINE_ID $commit $platform $stage" < "$remote" || true
   fi
   if [[ "$agent_started" == 1 ]]; then ssh-agent -k >/dev/null 2>&1 || true; fi
   rm -rf -- "$ssh_dir"
@@ -82,25 +93,40 @@ ssh_options=( -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o Identities
 remote="$script_dir/remote-publish.sh"
 root_b64="$(printf '%s' "$CI_BUILD_PROJECT_PATH" | base64 -w0)"
 
-if [[ "$init_storage" == 1 ]]; then
-  ssh "${ssh_options[@]}" "$target" "bash -s -- init-storage $root_b64 $product" < "$remote" || fail 'remote storage initialization failed'
-  exit 0
-fi
-
-stage="$(ssh "${ssh_options[@]}" "$target" "bash -s -- prepare $root_b64 $product $version $CI_PIPELINE_ID $CI_JOB_ID" < "$remote")" || fail 'remote publication preparation failed'
-[[ "$stage" =~ ^\.[0-9]+\.[0-9]+\.[0-9]+\.tmp-[0-9]+-[0-9]+\.[A-Za-z0-9]+$ ]] || fail 'remote returned invalid stage name'
-
-# Receive the exact validated release files, never rebuild on the host.
-stage_full="${CI_BUILD_PROJECT_PATH}/$product/releases/$stage"
-stage_b64="$(printf '%s' "$stage_full" | base64 -w0)"
-tar -C "$release" -cf - . | ssh "${ssh_options[@]}" "$target" \
-  "bash -c 'set -e; dest=\$(printf %s $stage_b64 | base64 -d); tar -xf - -C \"\$dest\"'"
-
-zipname="$(jq -er '.artifacts["altlinux-x64"].file' "$release/manifest.json")"
-zipname="${zipname#altlinux-x64/}"
-files=("manifest.json" "altlinux-x64/$zipname" "altlinux-x64/$zipname.sha256" "altlinux-x64/$zipname.provenance.json")
-hashes=()
-for file in "${files[@]}"; do hashes+=("$(sha256sum "$release/$file" | cut -d' ' -f1)"); done
-ssh "${ssh_options[@]}" "$target" \
-  "bash -s -- finalize $root_b64 $product $version $stage $zipname ${hashes[*]}" < "$remote"
-published=1
+case "$mode" in
+  --init-storage)
+    ssh "${ssh_options[@]}" "$target" "bash -s -- init-storage $root_b64 $product" < "$remote" || fail 'remote storage initialization failed'
+    ;;
+  --stage-platform)
+    stage="$(ssh "${ssh_options[@]}" "$target" "bash -s -- prepare-platform $root_b64 $product $version $CI_PIPELINE_ID $commit $CI_JOB_ID $platform" < "$remote")" || fail 'remote platform preparation failed'
+    [[ "$stage" =~ ^\.[0-9]+\.[0-9]+\.[0-9]+\.tmp-[0-9]+-[0-9]+\.[A-Za-z0-9]+$ && "$stage" == ".$version.tmp-$CI_PIPELINE_ID-$CI_JOB_ID."* ]] || { stage=""; fail 'remote returned invalid stage name'; }
+    stage_full="${CI_BUILD_PROJECT_PATH}/$product/releases/.$version.pending-$CI_PIPELINE_ID-$commit/$stage"
+    stage_b64="$(printf '%s' "$stage_full" | base64 -w0)"
+    tar -C "$release" -cf - . | ssh "${ssh_options[@]}" "$target" \
+      "bash -c 'set -e; dest=\$(printf %s $stage_b64 | base64 -d); tar -xf - -C \"\$dest\"'"
+    relative="$(jq -er --arg k "$platform" '.artifacts[$k].file' "$release/manifest.json")"
+    name="${relative#"$platform/"}"
+    files=("manifest.json" "$relative" "$relative.sha256" "$relative.provenance.json")
+    hashes=()
+    for file in "${files[@]}"; do hashes+=("$(sha256sum "$release/$file" | cut -d' ' -f1)"); done
+    ssh "${ssh_options[@]}" "$target" \
+      "bash -s -- commit-platform $root_b64 $product $version $CI_PIPELINE_ID $commit $platform $stage $name ${hashes[*]}" < "$remote"
+    published=1
+    ;;
+  --finalize-release)
+    metadata="$(ssh "${ssh_options[@]}" "$target" "bash -s -- collect-release $root_b64 $product $version $CI_PIPELINE_ID $commit" < "$remote")"
+    mapfile -t manifests <<< "$metadata"
+    [[ ${#manifests[@]} == 2 ]] || fail 'expected two platform manifests'
+    printf '%s' "${manifests[0]}" | base64 -d > "$ssh_dir/alt.json"
+    printf '%s' "${manifests[1]}" | base64 -d > "$ssh_dir/win.json"
+    bash "$script_dir/release.sh" merge-manifests "$ssh_dir/alt.json" "$ssh_dir/win.json" "$product" "$version" "$commit" > "$ssh_dir/manifest.json"
+    combined="$(base64 -w0 "$ssh_dir/manifest.json")"
+    alt_hash="$(sha256sum "$ssh_dir/alt.json" | cut -d' ' -f1)"
+    win_hash="$(sha256sum "$ssh_dir/win.json" | cut -d' ' -f1)"
+    ssh "${ssh_options[@]}" "$target" \
+      "bash -s -- finalize-release $root_b64 $product $version $CI_PIPELINE_ID $commit $combined $alt_hash $win_hash" < "$remote"
+    ;;
+  --cleanup-release)
+    ssh "${ssh_options[@]}" "$target" "bash -s -- cleanup-release $root_b64 $product $version $CI_PIPELINE_ID $commit" < "$remote"
+    ;;
+esac

@@ -82,16 +82,35 @@ public sealed class ProductAutonomyTests
         Assert.Contains("WEBASSISTANT_ALLOW_DOTNET_BOOTSTRAP=0", buildJob, StringComparison.Ordinal);
         Assert.Contains("bash build/linux/package.sh artifacts/linux-x64", buildJob, StringComparison.Ordinal);
         Assert.Contains("bash build/distribution/release.sh assemble", buildJob, StringComparison.Ordinal);
-        Assert.Contains("bash build/distribution/release.sh verify", buildJob, StringComparison.Ordinal);
-        Assert.Contains("bash build/distribution/publish-ssh.sh", buildJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/distribution/release.sh assemble-platform altlinux-x64", buildJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/distribution/publish-ssh.sh --stage-platform altlinux-x64", buildJob, StringComparison.Ordinal);
         Assert.DoesNotContain("publish-config-version.sh", buildJob, StringComparison.Ordinal);
+        var windowsJob = GetTopLevelYamlBlock(pipeline, "build-windows-release");
+        Assert.Contains("stage: build", windowsJob, StringComparison.Ordinal);
+        Assert.Contains("if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", windowsJob, StringComparison.Ordinal);
+        Assert.Contains("when: on_success", windowsJob, StringComparison.Ordinal);
+        Assert.DoesNotContain("allow_failure:", windowsJob, StringComparison.Ordinal);
+        Assert.DoesNotContain("when: manual", windowsJob, StringComparison.Ordinal);
+        Assert.Contains("before_script: &platform-preflight", buildJob, StringComparison.Ordinal);
+        Assert.Contains("before_script: *platform-preflight", windowsJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/windows/nsis/package.sh artifacts/windows-x64", windowsJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/distribution/release.sh assemble-platform windows-x64", windowsJob, StringComparison.Ordinal);
+        Assert.Contains("bash build/distribution/publish-ssh.sh --stage-platform windows-x64", windowsJob, StringComparison.Ordinal);
+        Assert.DoesNotContain("publish-config-version.sh", windowsJob, StringComparison.Ordinal);
 
         Assert.Contains("bash build/distribution/publish-config-version.sh --check-ci-environment", publishJob, StringComparison.Ordinal);
         Assert.Contains("bash build/distribution/publish-config-version.sh \"$CI_PROJECT_NAME\" \"$version\"", publishJob, StringComparison.Ordinal);
+        const string finalize = "bash build/distribution/publish-ssh.sh --finalize-release";
+        const string promote = "bash build/distribution/publish-config-version.sh \"$CI_PROJECT_NAME\"";
+        const string cleanup = "bash build/distribution/publish-ssh.sh --cleanup-release";
+        Assert.Contains(finalize, publishJob, StringComparison.Ordinal);
+        Assert.Contains(cleanup, publishJob, StringComparison.Ordinal);
+        Assert.True(publishJob.IndexOf(finalize, StringComparison.Ordinal) < publishJob.IndexOf(promote, StringComparison.Ordinal));
+        Assert.True(publishJob.IndexOf(promote, StringComparison.Ordinal) < publishJob.IndexOf(cleanup, StringComparison.Ordinal));
         foreach (var platformSpecific in new[]
         {
             "altlinux", "linux-x64", "windows", "installer", "manifest.json",
-            "publish-ssh.sh", "release.sh", "CI_BUILD_PROJECT_PATH", "CI_SSH_"
+            "release.sh", "CI_BUILD_PROJECT_PATH", "CI_SSH_"
         })
         {
             Assert.DoesNotContain(platformSpecific, publishJob, StringComparison.OrdinalIgnoreCase);
@@ -120,7 +139,7 @@ public sealed class ProductAutonomyTests
 
         var sshPublisher = File.ReadAllText(Path.Combine(productRoot, "build", "distribution", "publish-ssh.sh"));
         Assert.Contains("CI_BUILD_PROJECT_PATH", sshPublisher, StringComparison.Ordinal);
-        Assert.Contains("stage_full=\"${CI_BUILD_PROJECT_PATH}/$product/releases/$stage\"", sshPublisher, StringComparison.Ordinal);
+        Assert.Contains("stage_full=\"${CI_BUILD_PROJECT_PATH}/$product/releases/.$version.pending-$CI_PIPELINE_ID-$commit/$stage\"", sshPublisher, StringComparison.Ordinal);
         Assert.DoesNotContain("stage_full=\"${CI_BUILD_PROJECT_PATH}/products/", sshPublisher, StringComparison.Ordinal);
         Assert.Contains("CI_SSH_HOST", sshPublisher, StringComparison.Ordinal);
         Assert.Contains("CI_SSH_USER", sshPublisher, StringComparison.Ordinal);
@@ -135,8 +154,11 @@ public sealed class ProductAutonomyTests
         Assert.Contains("--init-storage", sshPublisher, StringComparison.Ordinal);
 
         var storagePublisher = File.ReadAllText(Path.Combine(productRoot, "build", "distribution", "remote-publish.sh"));
-        Assert.Contains("cp -a -- \"$stage/.\" \"$final/\"", storagePublisher, StringComparison.Ordinal);
-        Assert.Contains("diff -qr -- \"$stage\" \"$final\"", storagePublisher, StringComparison.Ordinal);
+        Assert.Contains("cp -a -- \"$pending/altlinux-x64/altlinux-x64\" \"$pending/windows-x64/windows-x64\" \"$final/\"", storagePublisher, StringComparison.Ordinal);
+        Assert.Contains("check_file \"$final/manifest.json\" \"$manifest_hash\"", storagePublisher, StringComparison.Ordinal);
+        Assert.Contains("check_payload \"$final\" altlinux-x64", storagePublisher, StringComparison.Ordinal);
+        Assert.Contains("check_payload \"$final\" windows-x64", storagePublisher, StringComparison.Ordinal);
+        Assert.Contains("check_final\n", storagePublisher.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.Contains("sudo -n install -d", storagePublisher, StringComparison.Ordinal);
         Assert.Contains("project_dir=\"$root/$product\"", storagePublisher, StringComparison.Ordinal);
         Assert.Contains("parent=\"$root/$product/releases\"", storagePublisher, StringComparison.Ordinal);
@@ -234,7 +256,7 @@ public sealed class ProductAutonomyTests
     }
 
     [Fact]
-    public void ExportRoot_ReadmeDocumentsCanonicalDistributionAndAltOnlyGitLabBoundary()
+    public void ExportRoot_ReadmeDocumentsCanonicalDistributionAndMultiPlatformGitLabBoundary()
     {
         var root = FindRepositoryRoot();
         var readme = File.ReadAllText(Path.Combine(root, "webassist", "README.md"));
@@ -254,7 +276,10 @@ public sealed class ProductAutonomyTests
         Assert.DoesNotContain("Если групповой корень уже заканчивается на", readme, StringComparison.Ordinal);
         Assert.Contains("CI_SSH_ID_RSA", readme, StringComparison.Ordinal);
         Assert.Contains("CI_SSH_ID_RSA_SECRET", readme, StringComparison.Ordinal);
-        Assert.Contains("копирование → проверка → удаление временного каталога", readme, StringComparison.Ordinal);
+        Assert.Contains("копирование → проверка → продвижение VERSION → удаление области подготовки", readme, StringComparison.Ordinal);
+        Assert.Contains("build-windows-release", readme, StringComparison.Ordinal);
+        Assert.Contains("build/windows/nsis/package.sh", readme, StringComparison.Ordinal);
+        Assert.Contains("<installerBaseName>-win-x64-nsis-<VERSION>.exe", readme, StringComparison.Ordinal);
     }
 
     [Fact]

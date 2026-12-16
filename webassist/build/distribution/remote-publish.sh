@@ -17,8 +17,90 @@ lock="$parent/.${version}.publish-lock"
 [[ -d "$root" && ! -L "$root" ]] || fail 'build storage root missing or symlinked'
 [[ ! -L "$root/$product" ]] || fail 'project storage directory is a symlink'
 
+check_storage() {
+  [[ -d "$root/$product" && ! -L "$root/$product" && -x "$root/$product" && -w "$root/$product" ]] || fail 'project storage directory missing or not writable; run prepare-release-storage'
+  [[ ! -L "$parent" ]] || fail 'release parent is a symlink'
+}
+set_pending() {
+  pipeline="$1"; commit="$2"
+  [[ "$pipeline" =~ ^[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'invalid pipeline/source identity'
+  pending="$parent/.$version.pending-$pipeline-$commit"
+  check_storage
+  [[ ! -L "$pending" ]] || fail 'pending directory is a symlink'
+}
+check_platform() {
+  case "$1" in
+    altlinux-x64) suffix="-linux-x64-$version.zip" ;;
+    windows-x64) suffix="-win-x64-nsis-$version.exe" ;;
+    *) fail 'unsupported platform' ;;
+  esac
+}
 check_stage_name() {
-  [[ "$1" =~ ^\.[0-9]+\.[0-9]+\.[0-9]+\.tmp-[0-9]+-[0-9]+\.[A-Za-z0-9]+$ ]] || fail 'invalid staging name'
+  [[ "$1" =~ ^\.[0-9]+\.[0-9]+\.[0-9]+\.tmp-[0-9]+-[0-9]+\.[A-Za-z0-9]+$ && "$1" == ".$version.tmp-$pipeline-"* ]] || fail 'invalid staging name'
+}
+check_record() {
+  local platform="$1" name="$2" hash
+  shift 2
+  local suffix
+  check_platform "$platform"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$name" != *..* && "$name" == *"$suffix" && "$name" != "$suffix" ]] || fail 'invalid artifact basename'
+  [[ $# == 4 ]] || fail 'expected four SHA-256 values'
+  for hash in "$@"; do [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || fail 'invalid SHA-256'; done
+}
+check_file() {
+  [[ -f "$1" && ! -L "$1" ]] || fail "missing or symlink: $1"
+  [[ "$(sha256sum "$1" | cut -d' ' -f1)" == "$2" ]] || fail "transferred or copied bytes differ: $1"
+}
+check_tree() {
+  local dir="$1" expected actual
+  shift
+  [[ -d "$dir" && ! -L "$dir" ]] || fail 'missing or symlinked release tree'
+  expected="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  actual="$(cd "$dir" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+  [[ "$expected" == "$actual" ]] || fail 'release structure mismatch'
+}
+check_payload() {
+  local dir="$1" platform="$2" name="$3"
+  [[ -d "$dir/$platform" && ! -L "$dir/$platform" ]] || fail 'missing or symlinked platform directory'
+  check_file "$dir/$platform/$name" "$4"
+  check_file "$dir/$platform/$name.sha256" "$5"
+  check_file "$dir/$platform/$name.provenance.json" "$6"
+}
+check_bundle() {
+  local dir="$1" platform="$2" name="$3"
+  check_record "$platform" "$name" "${@:4}"
+  check_tree "$dir" manifest.json "$platform" "$platform/$name" "$platform/$name.sha256" "$platform/$name.provenance.json"
+  check_file "$dir/manifest.json" "$4"
+  check_payload "$dir" "$platform" "$name" "$5" "$6" "$7"
+}
+# Immutable receipts bind all four transferred files to this pipeline/source.
+read_receipt() {
+  local platform="$1" receipt="$pending/$1.receipt"
+  [[ -f "$receipt" && ! -L "$receipt" ]] || fail "missing platform receipt: $platform"
+  local -a lines
+  mapfile -t lines < "$receipt"
+  [[ ${#lines[@]} == 1 ]] || fail 'invalid receipt'
+  read -r -a record <<< "${lines[0]}"
+  [[ ${#record[@]} == 5 ]] || fail 'invalid receipt fields'
+  check_bundle "$pending/$platform" "$platform" "${record[@]}"
+}
+read_both() {
+  [[ -d "$pending" && ! -L "$pending" ]] || fail 'missing pipeline staging directory'
+  read_receipt altlinux-x64; alt_record=("${record[@]}")
+  read_receipt windows-x64; win_record=("${record[@]}")
+}
+check_final() {
+  local alt="${alt_record[0]}" win="${win_record[0]}"
+  check_tree "$final" manifest.json altlinux-x64 "altlinux-x64/$alt" "altlinux-x64/$alt.sha256" "altlinux-x64/$alt.provenance.json" windows-x64 "windows-x64/$win" "windows-x64/$win.sha256" "windows-x64/$win.provenance.json"
+  check_file "$final/manifest.json" "$manifest_hash"
+  check_payload "$final" altlinux-x64 "$alt" "${alt_record[@]:2}"
+  check_payload "$final" windows-x64 "$win" "${win_record[@]:2}"
+}
+acquire_lock() {
+  local requested="$1"
+  mkdir -- "$requested" || fail 'publication lock exists; investigate stale transaction before retry'
+  owned_lock="$requested"
+  trap 'rmdir -- "$owned_lock"' EXIT
 }
 
 case "$operation" in
@@ -29,72 +111,99 @@ case "$operation" in
     [[ -d "$project_dir" && ! -L "$project_dir" && -w "$project_dir" ]] || fail 'initialized storage directory is not writable'
     echo 'release storage directory ready'
     ;;
-  prepare)
-    [[ $# == 6 ]] || fail 'prepare requires pipeline and job IDs'
-    [[ "$5" =~ ^[0-9]+$ && "$6" =~ ^[0-9]+$ ]] || fail 'invalid pipeline/job ID'
-    [[ -d "$root/$product" && ! -L "$root/$product" && -x "$root/$product" && -w "$root/$product" ]] || fail 'project storage directory missing or not writable; run prepare-release-storage'
-    mkdir -p -- "$parent"
-    mkdir -- "$lock" || fail 'publication lock exists; investigate stale transaction before retry'
-    if ! stage="$(mktemp -d "$parent/.${version}.tmp-${5}-${6}.XXXXXXXX")"; then
-      rmdir -- "$lock" || true
-      fail 'cannot allocate staging directory'
-    fi
+  prepare-platform)
+    [[ $# == 8 ]] || fail 'prepare-platform requires pipeline, source, job and platform'
+    set_pending "$5" "$6"; job="$7"; platform="$8"
+    [[ "$job" =~ ^[0-9]+$ ]] || fail 'invalid job ID'
+    check_platform "$platform"
+    mkdir -p -- "$pending"
+    [[ -d "$pending" && ! -L "$pending" ]] || fail 'invalid pending directory'
+    stage="$(mktemp -d "$pending/.$version.tmp-$pipeline-$job.XXXXXXXX")"
     basename -- "$stage"
     ;;
-  finalize)
-    [[ $# == 10 ]] || fail 'finalize requires staging, zip name and four SHA-256 values'
-    stage_name="$5"; zipname="$6"
-    check_stage_name "$stage_name"
-    [[ "$zipname" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$zipname" == *"-linux-x64-${version}.zip" ]] || fail 'invalid artifact basename'
-    for hash in "${@:7:4}"; do [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || fail 'invalid SHA-256'; done
-    [[ -d "$lock" ]] || fail 'missing transaction lock'
-    stage="$parent/$stage_name"
-    [[ -d "$stage" && ! -L "$stage" ]] || fail 'missing staged release'
-    expected="$(printf '%s\n' 'altlinux-x64' "altlinux-x64/$zipname" "altlinux-x64/$zipname.sha256" "altlinux-x64/$zipname.provenance.json" 'manifest.json' | LC_ALL=C sort)"
-    actual="$(cd "$stage" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
-    [[ "$expected" == "$actual" && -d "$stage/altlinux-x64" && ! -L "$stage/altlinux-x64" ]] || fail 'staged release structure mismatch'
-    files=("manifest.json" "altlinux-x64/$zipname" "altlinux-x64/$zipname.sha256" "altlinux-x64/$zipname.provenance.json")
-    i=7
-    for file in "${files[@]}"; do
-      [[ -f "$stage/$file" && ! -L "$stage/$file" ]] || fail "missing or symlink: $file"
-      [[ "$(sha256sum "$stage/$file" | cut -d' ' -f1)" == "${!i}" ]] || fail "transferred bytes differ: $file"
-      i=$((i + 1))
-    done
-    if [[ -e "$final" || -L "$final" ]]; then
-      [[ -d "$final" && ! -L "$final" ]] || fail 'final release exists but is not a directory'
-      diff -qr -- "$stage" "$final" >/dev/null || fail 'existing VERSION has different bytes (immutable conflict)'
-      rm -rf -- "$stage"
-      rmdir -- "$lock"
-      echo 'immutable release already exists; exact-byte no-op'
-      exit 0
+  commit-platform)
+    [[ $# == 13 ]] || fail 'commit-platform requires pipeline, source, platform, stage, name and four hashes'
+    set_pending "$5" "$6"; platform="$7"; stage_name="$8"
+    check_platform "$platform"; check_stage_name "$stage_name"
+    record=("${@:9}")
+    stage="$pending/$stage_name"; destination="$pending/$platform"; receipt="$pending/$platform.receipt"
+    acquire_lock "$pending/$platform.lock"
+    check_bundle "$stage" "$platform" "${record[@]}"
+    if [[ -e "$destination" || -L "$destination" ]]; then
+      check_bundle "$destination" "$platform" "${record[@]}"
+    else
+      mkdir -- "$destination"
+      cp -a -- "$stage/." "$destination/"
+      check_bundle "$destination" "$platform" "${record[@]}"
     fi
-    # A rename on external storage may mean COPY -> DELETE, not an atomic move.
-    # Copy to the final location, verify exact bytes, then remove the staging
-    # directory. The final path is NOT a readiness signal while this runs;
-    # consumers must wait for publication success and independently verify.
-    mkdir -- "$final" || fail 'cannot create final release directory (existing destination or storage failure)'
-    cp -a -- "$stage/." "$final/" || fail 'release copy failed; final directory may be incomplete and requires manual recovery'
-    actual_final="$(cd "$final" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
-    [[ "$actual_final" == "$expected" && -d "$final/altlinux-x64" && ! -L "$final/altlinux-x64" ]] || fail 'copied release structure differs; final directory may be incomplete'
-    for file in "${files[@]}"; do
-      [[ -f "$final/$file" && ! -L "$final/$file" ]] || fail "copied release file missing: $file"
-    done
-    i=7
-    for file in "${files[@]}"; do
-      [[ "$(sha256sum "$final/$file" | cut -d' ' -f1)" == "${!i}" ]] || fail "post-copy SHA mismatch: $file"
-      i=$((i + 1))
-    done
-    diff -qr -- "$stage" "$final" >/dev/null || fail 'copy differs from verified staging'
-    rm -rf -- "$stage" || fail 'verified final release exists but staging cleanup failed'
-    rmdir -- "$lock"
-    echo 'immutable release published'
+    if [[ -e "$receipt" || -L "$receipt" ]]; then
+      [[ -f "$receipt" && ! -L "$receipt" && "$(cat "$receipt")" == "${record[*]}" ]] || fail 'immutable platform receipt conflict'
+    else
+      (set -o noclobber; printf '%s\n' "${record[*]}" > "$receipt")
+    fi
+    rm -rf -- "$stage"
+    echo 'platform staged and verified'
     ;;
-  cleanup)
-    [[ $# == 5 ]] || fail 'cleanup requires staging name'
-    stage_name="$5"; check_stage_name "$stage_name"
-    [[ -d "$lock" ]] || fail 'lock absent: refusing unrelated cleanup'
-    if [[ -e "$parent/$stage_name" ]]; then rm -rf -- "$parent/$stage_name"; fi
-    rmdir -- "$lock"
+  discard-platform)
+    [[ $# == 8 ]] || fail 'discard-platform requires pipeline, source, platform and stage'
+    set_pending "$5" "$6"; platform="$7"; stage_name="$8"
+    check_platform "$platform"; check_stage_name "$stage_name"
+    [[ -d "$pending" ]] || exit 0
+    acquire_lock "$pending/$platform.lock"
+    [[ ! -L "$pending/$stage_name" ]] || fail 'staging directory is a symlink'
+    if [[ -e "$pending/$stage_name" ]]; then rm -rf -- "$pending/$stage_name"; fi
+    ;;
+  collect-release)
+    [[ $# == 6 ]] || fail 'collect-release requires pipeline and source'
+    set_pending "$5" "$6"
+    read_both
+    # Return only exact manifest bytes, not the installer payloads.
+    for platform in altlinux-x64 windows-x64; do
+      base64 -w0 "$pending/$platform/manifest.json"; printf '\n'
+    done
+    ;;
+  finalize-release)
+    [[ $# == 9 ]] || fail 'finalize-release requires pipeline, source, merged manifest and two manifest hashes'
+    set_pending "$5" "$6"
+    acquire_lock "$lock"
+    read_both
+    [[ "$8" == "${alt_record[1]}" && "$9" == "${win_record[1]}" ]] || fail 'platform manifests changed after collection'
+    [[ "$7" =~ ^[A-Za-z0-9+/=]+$ ]] || fail 'invalid encoded manifest'
+    manifest_hash="$(printf '%s' "$7" | base64 -d | sha256sum | cut -d' ' -f1)"
+    manifest="$pending/manifest.json"
+    if [[ -e "$manifest" || -L "$manifest" ]]; then
+      check_file "$manifest" "$manifest_hash"
+    else
+      (set -o noclobber; printf '%s' "$7" | base64 -d > "$manifest")
+      check_file "$manifest" "$manifest_hash"
+    fi
+    if [[ -e "$final" || -L "$final" ]]; then
+      check_final
+      echo 'immutable release already exists; exact-byte no-op'
+    else
+      # External storage may not implement atomic rename. Copy, then verify all
+      # final bytes; a partial destination is never a successful publication.
+      mkdir -- "$final" || fail 'cannot create final release directory'
+      cp -a -- "$pending/altlinux-x64/altlinux-x64" "$pending/windows-x64/windows-x64" "$final/" || fail 'release copy failed; final directory may be incomplete'
+      cp -- "$manifest" "$final/manifest.json"
+      check_final
+      echo 'immutable multi-platform release published'
+    fi
+    # Keep verified platform inputs until VERSION promotion succeeds.
+    ;;
+  cleanup-release)
+    [[ $# == 6 ]] || fail 'cleanup-release requires pipeline and source'
+    set_pending "$5" "$6"
+    acquire_lock "$lock"
+    read_both
+    [[ -f "$pending/manifest.json" && ! -L "$pending/manifest.json" ]] || fail 'missing finalized manifest'
+    manifest_hash="$(sha256sum "$pending/manifest.json" | cut -d' ' -f1)"
+    check_final
+    for platform in altlinux-x64 windows-x64; do
+      [[ ! -e "$pending/$platform.lock" && ! -L "$pending/$platform.lock" ]] || fail 'platform publication still active'
+    done
+    rm -rf -- "$pending"
+    echo 'verified staging removed'
     ;;
   *) fail 'unknown operation' ;;
 esac
