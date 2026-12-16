@@ -366,6 +366,31 @@ public sealed class ProductAutonomyTests
     }
 
     [Fact]
+    public void ExportRoot_NsisWindowsLauncher_BootstrapsMissingToolsBeforePackaging()
+    {
+        var launcher = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "webassist", "build", "windows", "nsis", "package.bat"))
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
+        var sdkInstall = "winget install --id Microsoft.DotNet.SDK.10 --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements";
+        var nsisInstall = "winget install --id NSIS.NSIS --exact --version 3.09 --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements";
+        Assert.Contains("call :try_dotnet \"%WEBASSISTANT_DOTNET_EXE%\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("call :try_nsis \"%WEBASSISTANT_MAKENSIS_EXE%\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("call :find_dotnet\n    if not defined WEBASSISTANT_DOTNET_EXE", launcher, StringComparison.Ordinal);
+        Assert.Contains("call :find_nsis\n    if not defined WEBASSISTANT_MAKENSIS_EXE", launcher, StringComparison.Ordinal);
+        Assert.Contains(sdkInstall + "\n        if errorlevel 1 exit /b 1\n        call :find_dotnet", launcher, StringComparison.Ordinal);
+        Assert.Contains(nsisInstall + "\n        if errorlevel 1 exit /b 1\n        call :find_nsis", launcher, StringComparison.Ordinal);
+        Assert.Contains("call :try_dotnet \"%ProgramFiles%\\dotnet\\dotnet.exe\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("call :try_nsis \"%ProgramFiles(x86)%\\NSIS\\makensis.exe\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("call :try_nsis \"%ProgramFiles%\\NSIS\\makensis.exe\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("--version 2>nul | findstr /r /b /c:\"10\\.\"", launcher, StringComparison.Ordinal);
+        Assert.Contains("/VERSION 2>nul | findstr /r /x /c:\"v3\\.09\"", launcher, StringComparison.Ordinal);
+        Assert.True(launcher.IndexOf(nsisInstall, StringComparison.Ordinal) <
+                    launcher.IndexOf("run --project", StringComparison.Ordinal));
+        Assert.DoesNotContain("--ignore-security-hash", launcher, StringComparison.Ordinal);
+        Assert.DoesNotContain("--force", launcher, StringComparison.Ordinal);
+        Assert.Contains("exit /b %errorlevel%", launcher, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task DevelopmentRepo_NsisCandidate_UsesExactSeedAndEvidenceAndFailsClosed()
     {
         if (!OperatingSystem.IsLinux()) return;
