@@ -14,9 +14,9 @@ internal static class Program
             return 1;
         }
 
-        if (args.Length != 0)
+        if (args.Length != 0 && args[0] == "--prepare-nsis-install")
         {
-            if (args is not ["--prepare-nsis-install"])
+            if (args.Length != 1)
                 return 1;
             try
             {

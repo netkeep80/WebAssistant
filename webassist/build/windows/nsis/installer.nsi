@@ -130,6 +130,7 @@ VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 ; Existing preflight, explicit NSIS-only mode, extracted to a newly protected directory.
 ; Never execute anything from the former installation tree.
 !macro PrepareResidualRoot
+  !insertmacro CheckDirectory "$PROGRAMFILES64"
   ClearErrors
   GetTempFileName $R6 "$PROGRAMFILES64"
   IfErrors failed

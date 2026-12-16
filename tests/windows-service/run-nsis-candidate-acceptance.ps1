@@ -145,6 +145,22 @@ try {
 finally {
     if (Test-Path -LiteralPath $blockedOwner) { Remove-Item -LiteralPath $blockedOwner }
 }
+# A registered service must be refused even if it is stopped.
+$testServicePath = Join-Path $env:SystemRoot 'System32\cmd.exe'
+& sc.exe create WebAssistant binPath= $testServicePath start= demand | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Не удалось создать тестовую остановленную службу.' }
+try {
+    Assert-InstallerRefuses
+    $registered = Get-CimInstance Win32_Service -Filter "Name='WebAssistant'"
+    if ($registered.PathName -ne $testServicePath -or $registered.State -ne 'Stopped') {
+        throw 'Установщик изменил существующую службу.'
+    }
+}
+finally {
+    & sc.exe delete WebAssistant | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Не удалось убрать тестовую службу.' }
+}
+Assert-ResidualUnchanged
 # A nested junction may never be traversed or moved into a fresh payload.
 $outside = Join-Path $env:TEMP ('wa-nsis-outside-' + [Guid]::NewGuid().ToString('N'))
 $link = Join-Path $install 'outside-link'
@@ -158,10 +174,7 @@ try {
     if ([IO.File]::ReadAllText($outsideSentinel) -cne 'outside') { throw 'Изменена цель junction.' }
 }
 finally {
-    if (Test-Path -LiteralPath $link) {
-        & cmd.exe /d /c "rmdir ""$link"""
-        if ($LASTEXITCODE -ne 0) { throw 'Не удалось убрать тестовый junction.' }
-    }
+    if (Test-Path -LiteralPath $link) { [IO.Directory]::Delete($link) }
     Remove-Item -LiteralPath $outsideSentinel
     Remove-Item -LiteralPath $outside
 }
