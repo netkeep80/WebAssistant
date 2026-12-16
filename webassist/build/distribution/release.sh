@@ -22,13 +22,11 @@ platform_spec() {
     *) fail 'unsupported platform' ;;
   esac
 }
-verify_release() {
-  local root="$1" product="$2" version="$3" commit="$4"
+verify_manifest() {
+  local manifest="$1" product="$2" version="$3" commit="$4"
   shift 4
-  local manifest="$root/manifest.json" platform os rid format suffix entrypoint relative name artifact sha size expected actual
-  local -a inventory=(manifest.json)
   validate_product "$product"; validate_version "$version"; validate_source "$commit"
-  [[ -d "$root" && ! -L "$root" && -f "$manifest" && ! -L "$manifest" ]] || fail 'missing release directory or manifest'
+  [[ -f "$manifest" && ! -L "$manifest" ]] || fail 'missing manifest'
   local platforms
   platforms="$(printf '%s\n' "$@" | jq -R . | jq -sc 'sort')"
   jq -e --arg p "$product" --arg v "$version" --arg c "$commit" --argjson platforms "$platforms" '
@@ -37,6 +35,15 @@ verify_release() {
     (.source | keys) == ["commit"] and .source.commit == $c and
     (.artifacts | keys) == $platforms
   ' "$manifest" >/dev/null || fail 'invalid manifest metadata or platform set'
+}
+verify_release() {
+  local root="$1" product="$2" version="$3" commit="$4"
+  shift 4
+  local manifest="$root/manifest.json" platform os rid format suffix entrypoint relative name artifact sha size expected actual
+  local -a inventory=(manifest.json)
+  validate_product "$product"; validate_version "$version"; validate_source "$commit"
+  [[ -d "$root" && ! -L "$root" && -f "$manifest" && ! -L "$manifest" ]] || fail 'missing release directory or manifest'
+  verify_manifest "$manifest" "$product" "$version" "$commit" "$@"
   for platform in "$@"; do
     platform_spec "$platform"
     jq -e --arg k "$platform" --arg os "$os" --arg rid "$rid" --arg fmt "$format" '
@@ -126,6 +133,12 @@ case "${1:-}" in
   assemble-multi)
     [[ $# == 7 ]] || fail 'usage: release.sh assemble-multi ALT_DIR WINDOWS_DIR OUTPUT_ROOT PRODUCT VERSION SOURCE_SHA'
     assemble_release "$4" "$5" "$6" "$7" altlinux-x64 "$2" windows-x64 "$3"
+    ;;
+  merge-manifests)
+    [[ $# == 6 ]] || fail 'usage: release.sh merge-manifests ALT_MANIFEST WINDOWS_MANIFEST PRODUCT VERSION SOURCE_SHA'
+    verify_manifest "$2" "$4" "$5" "$6" altlinux-x64
+    verify_manifest "$3" "$4" "$5" "$6" windows-x64
+    jq -s '.[0] + {artifacts:(.[0].artifacts + .[1].artifacts)}' "$2" "$3"
     ;;
   verify|verify-multi)
     [[ $# == 5 ]] || fail 'usage: release.sh verify|verify-multi RELEASE_DIR PRODUCT VERSION SOURCE_SHA'
