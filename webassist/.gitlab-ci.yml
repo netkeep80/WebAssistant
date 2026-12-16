@@ -1,12 +1,5 @@
 # Infrastructure-neutral, copy-exportable product CI. Project-specific values
 # must be configured in downstream GitLab settings, never in this repository.
-# Старый экспериментальный флаг не должен превратить тестовый запуск в релиз.
-workflow:
-  rules:
-    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
-      when: never
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-
 stages:
   - utility-tasks
   - build
