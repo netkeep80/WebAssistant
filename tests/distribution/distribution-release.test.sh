@@ -70,51 +70,100 @@ cp -a "$multi" "$tmp/multi-extra"
 touch "$tmp/multi-extra/windows-x64/extra"
 fail_expected bash "$release_tool" verify-multi "$tmp/multi-extra" "$product" "$version" "$commit"
 
+# Storage operations: independent pipeline/source-bound platform receipts.
 mkdir -p "$tmp/storage"
 root_b64="$(printf '%s' "$tmp/storage" | base64 -w0)"
-fail_expected bash "$remote" prepare "$root_b64" "$product" "$version" 111 222
-[[ ! -e "$tmp/storage/$product" ]] # automatic publication must not initialize project storage
+pipe=111
+fail_expected bash "$remote" prepare-platform "$root_b64" "$product" "$version" "$pipe" "$commit" 222 altlinux-x64
+[[ ! -e "$tmp/storage/$product" ]]
 mkdir -p "$tmp/storage/$product" "$tmp/storage/another-product"
-stage="$(bash "$remote" prepare "$root_b64" "$product" "$version" 111 222)"
 parent="$tmp/storage/$product/releases"
-cp -a "$release/." "$parent/$stage/"
-hashes=("$(sha256sum "$release/manifest.json" | cut -d' ' -f1)" \
-        "$(sha256sum "$release/altlinux-x64/$zipname" | cut -d' ' -f1)" \
-        "$(sha256sum "$release/altlinux-x64/$zipname.sha256" | cut -d' ' -f1)" \
-        "$(sha256sum "$release/altlinux-x64/$zipname.provenance.json" | cut -d' ' -f1)")
-fail_expected bash "$remote" finalize "$root_b64" "$product" "$version" "$stage" "$zipname" bad "${hashes[@]:1}"
-bash "$remote" finalize "$root_b64" "$product" "$version" "$stage" "$zipname" "${hashes[@]}"
-test ! -e "$parent/$stage" # verified copy must remove the staging directory
-diff -qr "$release" "$parent/$version"
-# The same group root supports independent product release subtrees.
-other_stage="$(bash "$remote" prepare "$root_b64" another-product "$version" 115 226)"
-[[ -d "$tmp/storage/another-product/releases/$other_stage" ]]
-bash "$remote" cleanup "$root_b64" another-product "$version" "$other_stage"
-[[ -f "$parent/$version/manifest.json" ]]
-stage="$(bash "$remote" prepare "$root_b64" "$product" "$version" 112 223)"
-cp -a "$release/." "$parent/$stage/"
-bash "$remote" finalize "$root_b64" "$product" "$version" "$stage" "$zipname" "${hashes[@]}"
-stage="$(bash "$remote" prepare "$root_b64" "$product" "$version" 113 224)"
-cp -a "$release/." "$parent/$stage/"
-printf changed >> "$parent/$stage/altlinux-x64/$zipname"
-fail_expected bash "$remote" finalize "$root_b64" "$product" "$version" "$stage" "$zipname" "${hashes[@]}"
-bash "$remote" cleanup "$root_b64" "$product" "$version" "$stage"
-# Exact bytes remain immutable after a rejected conflicting publication.
-diff -qr "$release" "$parent/$version"
-# A partially copied final directory must never be accepted as a release.
-mkdir -p "$tmp/partial-storage/$product"
-partial_root_b64="$(printf '%s' "$tmp/partial-storage" | base64 -w0)"
-partial_stage="$(bash "$remote" prepare "$partial_root_b64" "$product" "$version" 114 225)"
-partial_parent="$tmp/partial-storage/$product/releases"
-cp -a "$release/." "$partial_parent/$partial_stage/"
-mkdir -p "$partial_parent/$version"
-cp -- "$release/manifest.json" "$partial_parent/$version/manifest.json"
-fail_expected bash "$remote" finalize "$partial_root_b64" "$product" "$version" "$partial_stage" "$zipname" "${hashes[@]}"
-test -f "$partial_parent/$version/manifest.json"
-test ! -e "$partial_parent/$version/altlinux-x64/$zipname"
-bash "$remote" cleanup "$partial_root_b64" "$product" "$version" "$partial_stage"
-# Contract: final publication must be a verified copy followed by staging delete.
-grep -Fq 'cp -a -- "$stage/." "$final/"' "$remote"
+pending="$parent/.$version.pending-$pipe-$commit"
+hashes_for() {
+  local dir="$1" platform="$2" name="$3" f
+  hashes=()
+  for f in manifest.json "$platform/$name" "$platform/$name.sha256" "$platform/$name.provenance.json"; do
+    hashes+=("$(sha256sum "$dir/$f" | cut -d' ' -f1)")
+  done
+}
+stage_bundle() {
+  local platform="$1" dir="$2" name="$3" job="$4" stage
+  stage="$(bash "$remote" prepare-platform "$root_b64" "$product" "$version" "$pipe" "$commit" "$job" "$platform")"
+  cp -a "$dir/." "$pending/$stage/"
+  hashes_for "$dir" "$platform" "$name"
+  bash "$remote" commit-platform "$root_b64" "$product" "$version" "$pipe" "$commit" "$platform" "$stage" "$name" "${hashes[@]}"
+  [[ ! -e "$pending/$stage" ]]
+}
+stage="$(bash "$remote" prepare-platform "$root_b64" "$product" "$version" "$pipe" "$commit" 222 altlinux-x64)"
+cp -a "$release/." "$pending/$stage/"
+hashes_for "$release" altlinux-x64 "$zipname"
+fail_expected bash "$remote" commit-platform "$root_b64" "$product" "$version" "$pipe" "$commit" altlinux-x64 "$stage" "$zipname" bad "${hashes[@]:1}"
+bash "$remote" commit-platform "$root_b64" "$product" "$version" "$pipe" "$commit" altlinux-x64 "$stage" "$zipname" "${hashes[@]}"
+[[ ! -e "$pending/$stage" && ! -e "$parent/$version" ]]
+fail_expected bash "$remote" collect-release "$root_b64" "$product" "$version" "$pipe" "$commit"
+stage_bundle windows-x64 "$winrelease" "$exename" 223
+stage_bundle altlinux-x64 "$release" "$zipname" 224 # byte-identical retry
+[[ ! -e "$parent/$version" ]]
+fail_expected bash "$remote" collect-release "$root_b64" "$product" "$version" 112 "$commit"
+fail_expected bash "$remote" collect-release "$root_b64" "$product" "$version" "$pipe" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+other_stage="$(bash "$remote" prepare-platform "$root_b64" another-product "$version" 115 "$commit" 226 windows-x64)"
+bash "$remote" discard-platform "$root_b64" another-product "$version" 115 "$commit" windows-x64 "$other_stage"
+[[ -d "$pending/altlinux-x64" && -d "$pending/windows-x64" ]]
+metadata="$(bash "$remote" collect-release "$root_b64" "$product" "$version" "$pipe" "$commit")"
+mapfile -t manifests <<< "$metadata"
+[[ ${#manifests[@]} == 2 ]]
+printf '%s' "${manifests[0]}" | base64 -d > "$tmp/alt.json"
+printf '%s' "${manifests[1]}" | base64 -d > "$tmp/win.json"
+bash "$release_tool" merge-manifests "$tmp/alt.json" "$tmp/win.json" "$product" "$version" "$commit" > "$tmp/merged.json"
+cmp "$tmp/merged.json" "$multi/manifest.json"
+fail_expected bash "$release_tool" merge-manifests "$tmp/alt.json" "$tmp/alt.json" "$product" "$version" "$commit"
+merged="$(base64 -w0 "$tmp/merged.json")"
+ah="$(sha256sum "$tmp/alt.json" | cut -d' ' -f1)"
+wh="$(sha256sum "$tmp/win.json" | cut -d' ' -f1)"
+finalize() {
+  bash "$remote" finalize-release "$root_b64" "$product" "$version" "$pipe" "$commit" "$merged" "$ah" "$wh"
+}
+# Wrong receipt hash, mutated platform, or incomplete existing final never publish.
+fail_expected bash "$remote" finalize-release "$root_b64" "$product" "$version" "$pipe" "$commit" "$merged" "$wh" "$ah"
+printf changed >> "$pending/windows-x64/windows-x64/$exename"
+fail_expected finalize
+[[ ! -e "$parent/$version" ]]
+cp -- "$winrelease/windows-x64/$exename" "$pending/windows-x64/windows-x64/$exename"
+mkdir -p "$parent/$version"
+cp -- "$multi/manifest.json" "$parent/$version/manifest.json"
+fail_expected finalize
+[[ -f "$parent/$version/manifest.json" && ! -e "$parent/$version/altlinux-x64/$zipname" ]]
+rm -rf -- "$parent/$version" # isolated fixture, never production
+finalize
+diff -qr "$multi" "$parent/$version"
+bash "$release_tool" verify-multi "$parent/$version" "$product" "$version" "$commit"
+finalize # promotion retry, no rebuild
+# Different valid bytes for the same version must be rejected, both in this
+# pipeline and in another pipeline with the same source.
+conflict="$tmp/conflict-package"
+cp -a "$winpackage" "$conflict"
+printf changed >> "$conflict/$exename"
+csha="$(sha256sum "$conflict/$exename" | cut -d' ' -f1)"
+csize="$(stat -c %s "$conflict/$exename")"
+(cd "$conflict" && sha256sum "$exename" > "$exename.sha256")
+jq --arg s "$csha" --argjson n "$csize" '.sha256=$s | .size=$n' "$winpackage/$exename.provenance.json" > "$conflict/$exename.provenance.json"
+bash "$release_tool" assemble-platform windows-x64 "$conflict" "$tmp/conflict-out" "$product" "$version" "$commit"
+conflictrelease="$tmp/conflict-out/products/$product/releases/$version"
+fail_expected stage_bundle windows-x64 "$conflictrelease" "$exename" 225
+diff -qr "$multi" "$parent/$version"
+# Missing/extra/symlink final files must not be accepted as idempotent.
+touch "$parent/$version/extra"
+fail_expected finalize
+rm "$parent/$version/extra"
+rm "$parent/$version/windows-x64/$exename"
+ln -s "$winrelease/windows-x64/$exename" "$parent/$version/windows-x64/$exename"
+fail_expected finalize
+rm "$parent/$version/windows-x64/$exename"
+cp "$winrelease/windows-x64/$exename" "$parent/$version/windows-x64/$exename"
+finalize
+bash "$remote" cleanup-release "$root_b64" "$product" "$version" "$pipe" "$commit"
+[[ ! -e "$pending" ]]
+diff -qr "$multi" "$parent/$version"
 if grep -Fq 'mv -T' "$remote"; then echo 'atomic rename assumption found' >&2; exit 1; fi
 # The complete publish-ssh wrapper is exercised through an SSH command shim;
 # no actual remote host is contacted in this local test.
@@ -228,12 +277,24 @@ preflight_reject "build storage root missing or symlinked" env CI_BUILD_PROJECT_
 preflight_reject "storage initialization requires permitted passwordless sudo" env CI_BUILD_PROJECT_PATH="$manual_root" MOCK_SUDO_DENY=1 bash "$publisher" --init-storage other-product
 
 # Publication must reject a missing group root rather than create it.
-preflight_reject "build storage root missing or symlinked" env CI_BUILD_PROJECT_PATH="$tmp/absent-shared-root" bash "$publisher" "$release" "$product" "$version" "$commit"
+preflight_reject "build storage root missing or symlinked" env CI_BUILD_PROJECT_PATH="$tmp/absent-shared-root" bash "$publisher" --stage-platform altlinux-x64 "$release" "$product" "$version" "$commit"
 
-preflight_reject "project storage directory missing or not writable; run prepare-release-storage" bash "$publisher" "$release" "$product" "$version" "$commit"
+preflight_reject "project storage directory missing or not writable; run prepare-release-storage" bash "$publisher" --stage-platform altlinux-x64 "$release" "$product" "$version" "$commit"
 [[ ! -e "$CI_BUILD_PROJECT_PATH/$product" ]]
 bash "$publisher" --init-storage "$product"
-bash "$publisher" "$release" "$product" "$version" "$commit"
-diff -qr "$release" "$CI_BUILD_PROJECT_PATH/$product/releases/$version"
+env CI_JOB_ID=205 bash "$publisher" --stage-platform altlinux-x64 "$release" "$product" "$version" "$commit" &
+alt_pid=$!
+env CI_JOB_ID=206 bash "$publisher" --stage-platform windows-x64 "$winrelease" "$product" "$version" "$commit" &
+win_pid=$!
+wait "$alt_pid"
+wait "$win_pid"
+[[ ! -e "$CI_BUILD_PROJECT_PATH/$product/releases/$version" ]]
+bash "$publisher" --finalize-release "$product" "$version" "$commit"
+diff -qr "$multi" "$CI_BUILD_PROJECT_PATH/$product/releases/$version"
+# Simulate a failed downstream promotion: retry the same publish job.
+bash "$publisher" --finalize-release "$product" "$version" "$commit"
+bash "$publisher" --cleanup-release "$product" "$version" "$commit"
+[[ ! -e "$CI_BUILD_PROJECT_PATH/$product/releases/.$version.pending-$CI_PIPELINE_ID-$commit" ]]
+diff -qr "$multi" "$CI_BUILD_PROJECT_PATH/$product/releases/$version"
 [[ ! -e "$CI_BUILD_PROJECT_PATH/products" ]] # the group root itself is the products directory
 echo 'distribution release assembly, verification, SSH transfer, idempotence, tamper rejection: PASS'
