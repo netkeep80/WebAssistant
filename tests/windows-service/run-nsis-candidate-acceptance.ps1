@@ -35,7 +35,7 @@ if ($artifact.Name -cne $expectedName -or $provenance.artifact -cne $artifact.Na
     $provenance.version -cne $ExpectedVersion -or $provenance.sourceSha -cne $ExpectedSourceSha -or
     $provenance.rid -cne 'win-x64' -or $provenance.sha256 -cne $sha -or
     [int64]$provenance.size -ne $artifact.Length -or
-    $provenance.packageEntrypoint -cne 'build/windows/nsis/package.sh') {
+    $provenance.packageEntrypoint -cnotin @('build/windows/nsis/package.sh', 'build/windows/nsis/package.bat')) {
     throw 'Не совпадает provenance NSIS candidate.'
 }
 $versionInfo = $artifact.VersionInfo

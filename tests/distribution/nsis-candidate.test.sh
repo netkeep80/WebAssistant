@@ -6,7 +6,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 product="$tmp/product"
 mkdir -p "$product/build/windows/nsis" "$product/build/common" "$product/src/WebAssistant" "$tmp/bin"
-cp "$root/webassist/build/windows/nsis/"{package.sh,installer.nsi} "$product/build/windows/nsis/"
+cp "$root/webassist/build/windows/nsis/"{package.sh,installer.nsi,NsisPackager.csproj,Program.cs} "$product/build/windows/nsis/"
 cp "$root/webassist/build/common/"{write-provenance.sh,default-appsettings.json,appsettings.example.json} "$product/build/common/"
 printf '0.3.105\n' > "$product/VERSION"
 bash -n "$product/build/windows/nsis/package.sh"
@@ -21,7 +21,7 @@ else
 fi
 
 # Подменяем только внешние инструменты; producer, provenance и файловая система реальные.
-cat > "$tmp/bin/dotnet" <<'DOTNET'
+cat > "$tmp/bin/fixture-dotnet" <<'DOTNET'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == --version ]]; then
@@ -79,6 +79,12 @@ case "$project" in
         fi
         if [[ "${MOCK_MODE:-}" == reserved ]]; then
             printf 'duplicate' > "$out/Uninstall.exe"
+        fi
+        if [[ "${MOCK_MODE:-}" == symlink ]]; then
+            ln -s WebAssistant.exe "$out/link.dll"
+        fi
+        if [[ "${MOCK_MODE:-}" == fifo ]]; then
+            mkfifo "$out/pipe.dll"
         fi;;
     *) echo "Unexpected mock project: $project" >&2; exit 1;;
 esac
@@ -134,6 +140,8 @@ fi
 MAKENSIS
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
+export WEBASSISTANT_DOTNET_EXE="$tmp/bin/fixture-dotnet"
+unset WEBASSISTANT_MAKENSIS_EXE
 export WEBASSISTANT_SOURCE_SHA=0123456789012345678901234567890123456789
 producer="$product/build/windows/nsis/package.sh"
 artifact=WebAssistant-win-x64-nsis-0.3.105.exe
@@ -143,7 +151,7 @@ grep -Fq '"rid": "win-x64"' "$tmp/default/$artifact.provenance.json"
 grep -Fq '"configMode": "generated-default"' "$tmp/default/$artifact.provenance.json"
 grep -Fq '"packageEntrypoint": "build/windows/nsis/package.sh"' "$tmp/default/$artifact.provenance.json"
 printf '{"test":"source seed"}\n' > "$product/src/WebAssistant/appsettings.json"
-bash "$producer" "$tmp/custom"
+(cd "$tmp" && bash "$producer" custom)
 (cd "$tmp/custom" && sha256sum -c "$artifact.sha256")
 grep -Fq '"configMode": "source-appsettings"' "$tmp/custom/$artifact.provenance.json"
 if bash "$producer" "$tmp/custom"; then
@@ -154,13 +162,17 @@ fi
 MOCK_MODE=metadata bash "$producer" "$tmp/metadata"
 (cd "$tmp/metadata" && sha256sum -c "$artifact.sha256")
 jq -e --arg value "$FIXTURE_METADATA" '.applicationName == $value' "$tmp/metadata/$artifact.provenance.json" >/dev/null
-for mode in control collision reserved compile-fail; do
+for mode in control collision reserved symlink fifo compile-fail; do
     if MOCK_MODE="$mode" bash "$producer" "$tmp/fail-$mode"; then
         echo "Unexpected success: $mode" >&2
         exit 1
     fi
     [[ -z "$(find "$tmp/fail-$mode" -mindepth 1 -print -quit)" ]]
 done
+if WEBASSISTANT_MAKENSIS_EXE="$tmp/missing-makensis" bash "$producer" "$tmp/missing-compiler"; then
+    echo 'Missing compiler accepted' >&2
+    exit 1
+fi
 if [[ -n "${REAL_MAKENSIS:-}" ]]; then
     echo 'NSIS candidate native compiler with synthetic payload: PASS (not installed)'
 else
