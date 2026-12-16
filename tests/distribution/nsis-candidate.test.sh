@@ -117,6 +117,10 @@ grep -Fq 'CRCCheck force' installer.nsi
 grep -Fxq '  File /r "app\*"' installer.nsi
 grep -Fxq '  File "config\appsettings.json"' installer.nsi
 grep -Fxq '  File "config\appsettings.example.json"' installer.nsi
+# IntOp returns decimal text; the directory kind literal is hexadecimal.
+grep -Fxq '    ${If} $2 <> ${KIND}' installer.nsi
+! grep -Fq '${If} $2 != ${KIND}' installer.nsi
+grep -Fq 'Установка не может начаться.$\r$\n$FailureReason' installer.nsi
 # Регрессия прежней блокировки сохранённого состояния и scope удаления.
 ! grep -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
