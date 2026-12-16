@@ -1,12 +1,19 @@
 # Infrastructure-neutral, copy-exportable product CI. Project-specific values
 # must be configured in downstream GitLab settings, never in this repository.
+# Старый экспериментальный флаг не должен превратить тестовый запуск в релиз.
+workflow:
+  rules:
+    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
 stages:
   - utility-tasks
   - build
   - publish
 
 variables:
-  WEBASSISTANT_BUILDER_TAG: "dotnet-10.0.403-v1"
+  WEBASSISTANT_BUILDER_TAG: "dotnet-10.0.403-v2"
   WEBASSISTANT_ALLOW_DOTNET_BOOTSTRAP: "0"
 
 # Подготовка инструментария продукта; не зависит от создаваемого образа.
@@ -55,8 +62,6 @@ prepare-release-storage:
       : "${CI_PROJECT_NAME:?CI_PROJECT_NAME is required}"
       bash build/distribution/publish-ssh.sh --init-storage "$CI_PROJECT_NAME"
   rules:
-    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
-      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: manual
       allow_failure: true
@@ -84,8 +89,6 @@ create-release-config-variable:
         *) echo "variable lookup failed, HTTP $code" >&2; exit 1 ;;
       esac
   rules:
-    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
-      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: manual
       allow_failure: true
@@ -123,8 +126,6 @@ build-altlinux-release:
   # GitLab Job Artifacts не используются: точные байты релиза публикуются напрямую
   # во внешнее неизменяемое хранилище задачей платформенной сборки.
   rules:
-    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
-      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: on_success
 
@@ -146,29 +147,5 @@ publish-release-version:
   # Порядок стадий GitLab является платформенным барьером: добавление ещё одной
   # платформенной задачи в стадию "build" автоматически задерживает эту публикацию.
   rules:
-    - if: '$WEBASSISTANT_NSIS_CANDIDATE == "1"'
-      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: on_success
-
-# Временная кандидатная сборка, не публикующая промышленный релиз.
-build-windows-nsis-candidate:
-  stage: build
-  image: "${CI_DOCKER_HUB}/webassistant-builder:${WEBASSISTANT_BUILDER_TAG}"
-  script:
-    - export WEBASSISTANT_SOURCE_SHA="$CI_COMMIT_SHA"
-    - bash build/windows/nsis/package.sh artifacts/windows-nsis-candidate
-    - bash build/linux/package.sh artifacts/altlinux-candidate
-  artifacts:
-    paths:
-      - artifacts/windows-nsis-candidate/*.exe
-      - artifacts/windows-nsis-candidate/*.exe.sha256
-      - artifacts/windows-nsis-candidate/*.exe.provenance.json
-      - artifacts/altlinux-candidate/*.zip
-      - artifacts/altlinux-candidate/*.zip.sha256
-      - artifacts/altlinux-candidate/*.zip.provenance.json
-    expire_in: 1 day
-  rules:
-    - if: '$CI_COMMIT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == "1"'
-      when: on_success
-    - when: never

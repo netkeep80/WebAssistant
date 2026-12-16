@@ -158,30 +158,17 @@ public sealed class ProductAutonomyTests
                 $"Отсутствует автономный сценарий export root: {relativePath}");
         }
 
-        // Промышленное хранилище остаётся внешним. Единственное временное исключение — изолированный кандидат.
-        var candidateJob = GetTopLevelYamlBlock(pipeline, "build-windows-nsis-candidate");
-        Assert.Contains("stage: build", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("if: '$CI_COMMIT_BRANCH && $WEBASSISTANT_NSIS_CANDIDATE == \"1\"'", candidateJob, StringComparison.Ordinal);
-        Assert.EndsWith("    - when: never", candidateJob.TrimEnd(), StringComparison.Ordinal);
-        // Candidate mode on the default branch must never publish or initialize storage.
-        foreach (var job in new[] { "prepare-release-storage", "create-release-config-variable",
-                     "build-altlinux-release", "publish-release-version" })
-        {
-            var block = GetTopLevelYamlBlock(pipeline, job).Replace("\r\n", "\n", StringComparison.Ordinal);
-            Assert.Contains(
-                "  rules:\n    - if: '$WEBASSISTANT_NSIS_CANDIDATE == \"1\"'\n      when: never\n" +
-                "    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", block, StringComparison.Ordinal);
-        }
-        Assert.Contains("bash build/windows/nsis/package.sh artifacts/windows-nsis-candidate", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("bash build/linux/package.sh artifacts/altlinux-candidate", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("expire_in: 1 day", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("artifacts/windows-nsis-candidate/*.exe.provenance.json", candidateJob, StringComparison.Ordinal);
-        Assert.Contains("artifacts/altlinux-candidate/*.zip.provenance.json", candidateJob, StringComparison.Ordinal);
-        Assert.DoesNotContain("build/distribution/", candidateJob, StringComparison.Ordinal);
-        Assert.DoesNotContain("allow_failure:", candidateJob, StringComparison.Ordinal);
-        var productionPipeline = pipeline.Replace(candidateJob, "", StringComparison.Ordinal);
-        Assert.DoesNotContain("  artifacts:", productionPipeline, StringComparison.Ordinal);
-        Assert.DoesNotContain("expire_in:", productionPipeline, StringComparison.Ordinal);
+        // Временная кандидатная задача удалена; старый флаг блокирует весь конвейер.
+        var workflow = GetTopLevelYamlBlock(pipeline, "workflow").Replace("\r\n", "\n", StringComparison.Ordinal);
+        Assert.Contains(
+            "  rules:\n    - if: '$WEBASSISTANT_NSIS_CANDIDATE == \"1\"'\n      when: never\n" +
+            "    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", workflow, StringComparison.Ordinal);
+        Assert.DoesNotContain("WEBASSISTANT_NSIS_CANDIDATE", pipeline.Replace(workflow, "", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.DoesNotContain("build-windows-nsis-candidate:", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("  artifacts:", pipeline, StringComparison.Ordinal);
+        Assert.DoesNotContain("expire_in:", pipeline, StringComparison.Ordinal);
+        var variables = GetTopLevelYamlBlock(pipeline, "variables");
+        Assert.Contains("WEBASSISTANT_BUILDER_TAG: \"dotnet-10.0.403-v2\"", variables, StringComparison.Ordinal);
         Assert.DoesNotContain("github.com", pipeline, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("netkeep80/WebAssistant", pipeline, StringComparison.OrdinalIgnoreCase);
 
