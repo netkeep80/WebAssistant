@@ -37,7 +37,6 @@ public sealed class ProductAutonomyTests
         Assert.Contains("stage: utility-tasks", builderJob, StringComparison.Ordinal);
         Assert.Contains("when: manual", builderJob, StringComparison.Ordinal);
         Assert.Contains("allow_failure: true", builderJob, StringComparison.Ordinal);
-        Assert.DoesNotContain("WEBASSISTANT_NSIS_CANDIDATE", builderJob, StringComparison.Ordinal);
         Assert.Contains("if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker:24.0.2-with-utils", builderJob, StringComparison.Ordinal);
         Assert.Contains("docker:24.0.2-dind", builderJob, StringComparison.Ordinal);
@@ -158,12 +157,8 @@ public sealed class ProductAutonomyTests
                 $"Отсутствует автономный сценарий export root: {relativePath}");
         }
 
-        // Временная кандидатная задача удалена; старый флаг блокирует весь конвейер.
-        var workflow = GetTopLevelYamlBlock(pipeline, "workflow").Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Contains(
-            "  rules:\n    - if: '$WEBASSISTANT_NSIS_CANDIDATE == \"1\"'\n      when: never\n" +
-            "    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'", workflow, StringComparison.Ordinal);
-        Assert.DoesNotContain("WEBASSISTANT_NSIS_CANDIDATE", pipeline.Replace(workflow, "", StringComparison.Ordinal), StringComparison.Ordinal);
+        // Временный режим и хранение сборок в GitLab окончательно удалены.
+        Assert.DoesNotContain("WEBASSISTANT_NSIS_CANDIDATE", pipeline, StringComparison.Ordinal);
         Assert.DoesNotContain("build-windows-nsis-candidate:", pipeline, StringComparison.Ordinal);
         Assert.DoesNotContain("  artifacts:", pipeline, StringComparison.Ordinal);
         Assert.DoesNotContain("expire_in:", pipeline, StringComparison.Ordinal);
