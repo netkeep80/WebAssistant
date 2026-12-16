@@ -256,7 +256,7 @@ public sealed class ProductAutonomyTests
     }
 
     [Fact]
-    public void ExportRoot_ReadmeDocumentsCanonicalDistributionAndAltOnlyGitLabBoundary()
+    public void ExportRoot_ReadmeDocumentsCanonicalDistributionAndMultiPlatformGitLabBoundary()
     {
         var root = FindRepositoryRoot();
         var readme = File.ReadAllText(Path.Combine(root, "webassist", "README.md"));
@@ -276,7 +276,10 @@ public sealed class ProductAutonomyTests
         Assert.DoesNotContain("Если групповой корень уже заканчивается на", readme, StringComparison.Ordinal);
         Assert.Contains("CI_SSH_ID_RSA", readme, StringComparison.Ordinal);
         Assert.Contains("CI_SSH_ID_RSA_SECRET", readme, StringComparison.Ordinal);
-        Assert.Contains("копирование → проверка → удаление временного каталога", readme, StringComparison.Ordinal);
+        Assert.Contains("копирование → проверка → продвижение VERSION → удаление области подготовки", readme, StringComparison.Ordinal);
+        Assert.Contains("build-windows-release", readme, StringComparison.Ordinal);
+        Assert.Contains("build/windows/nsis/package.sh", readme, StringComparison.Ordinal);
+        Assert.Contains("<installerBaseName>-win-x64-nsis-<VERSION>.exe", readme, StringComparison.Ordinal);
     }
 
     [Fact]

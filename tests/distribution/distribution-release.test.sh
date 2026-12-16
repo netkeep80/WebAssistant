@@ -151,6 +151,19 @@ bash "$release_tool" assemble-platform windows-x64 "$conflict" "$tmp/conflict-ou
 conflictrelease="$tmp/conflict-out/products/$product/releases/$version"
 fail_expected stage_bundle windows-x64 "$conflictrelease" "$exename" 225
 diff -qr "$multi" "$parent/$version"
+# A separate pipeline may stage different bytes but cannot overwrite an existing VERSION.
+original_pipe="$pipe"; original_pending="$pending"
+pipe=112
+pending="$parent/.$version.pending-$pipe-$commit"
+stage_bundle altlinux-x64 "$release" "$zipname" 227
+stage_bundle windows-x64 "$conflictrelease" "$exename" 228
+bash "$release_tool" merge-manifests "$release/manifest.json" "$conflictrelease/manifest.json" "$product" "$version" "$commit" > "$tmp/conflict-merged.json"
+conflict_merged="$(base64 -w0 "$tmp/conflict-merged.json")"
+conflict_wh="$(sha256sum "$conflictrelease/manifest.json" | cut -d' ' -f1)"
+fail_expected bash "$remote" finalize-release "$root_b64" "$product" "$version" "$pipe" "$commit" "$conflict_merged" "$ah" "$conflict_wh"
+diff -qr "$multi" "$parent/$version"
+pipe="$original_pipe"; pending="$original_pending"
+
 # Missing/extra/symlink final files must not be accepted as idempotent.
 touch "$parent/$version/extra"
 fail_expected finalize
