@@ -192,8 +192,18 @@ prepare_cleanup:
 Function ShowRemovalRequired
   IfSilent done
   MessageBox MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON1 "Перед установкой новой версии необходимо удалить ранее установленное приложение «$RemovalName».$\r$\n$\r$\nОткройте «Программы и компоненты», выберите приложение и нажмите «Удалить». После завершения удаления снова запустите этот установщик.$\r$\n$\r$\nОткрыть список установленных программ сейчас?" /SD IDNO IDNO done
+  ; Явное согласие пользователя: передаём право активации только Windows Shell,
+  ; который может открыть окно в уже работающем процессе Explorer.
+  System::Call 'user32::GetShellWindow() p .r0'
+  ${If} $0 != 0
+    StrCpy $1 0
+    System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i'
+    ${If} $1 != 0
+      System::Call 'user32::AllowSetForegroundWindow(i r1) i'
+    ${EndIf}
+  ${EndIf}
   ClearErrors
-  ExecShell "open" "$SYSDIR\control.exe" '"$SYSDIR\appwiz.cpl"'
+  ExecShell "open" "$SYSDIR\control.exe" "/name Microsoft.ProgramsAndFeatures" SW_SHOWNORMAL
   IfErrors 0 done
   MessageBox MB_OK|MB_ICONINFORMATION "Не удалось открыть список программ. Нажмите Win+R, введите appwiz.cpl и удалите прежнюю версию приложения «$RemovalName»." /SD IDOK
 done:
