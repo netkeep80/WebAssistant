@@ -28,6 +28,9 @@ VIAddVersionKey /LANG=1049 "FileVersion" "${WA_VERSION}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${WA_VERSION}"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\WebAssistant.NSIS"
 Var FailureReason
+Var ProductDisplayName
+Var RemovalName
+Var RemovalRequired
 
 ; Не обходить reparse point. Отсутствие каталога допустимо при повторе.
 !macro CheckPath PATH KIND
@@ -112,11 +115,20 @@ Var FailureReason
 !macroend
 
 !macro CheckFreeInstallation
+  StrCpy $RemovalRequired 0
+  StrCpy $RemovalName $ProductDisplayName
   !insertmacro CheckDirectory "$INSTDIR"
   ; Даже неполная существующая NSIS registration не принадлежит новой установке.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "${ARP}", i 0, i 0x20119, *p .r1) i .r0'
   ${If} $0 == 0
     System::Call 'advapi32::RegCloseKey(p r1) i'
+    ; Используем отображаемое имя именно установленного продукта, если оно известно.
+    ClearErrors
+    ReadRegStr $0 HKLM "${ARP}" "DisplayName"
+    ${If} $0 != ""
+      StrCpy $RemovalName $0
+    ${EndIf}
+    StrCpy $RemovalRequired 1
     StrCpy $FailureReason "Найдена зарегистрированная установка NSIS."
     Goto failed
   ${EndIf}
@@ -131,8 +143,15 @@ Var FailureReason
     StrCpy $FailureReason "Не удалось запустить проверку службы WebAssistant."
     Goto failed
   ${EndIf}
-  ${If} $0 != 1060
-    StrCpy $FailureReason "Служба WebAssistant существует или недоступна: SCM $0."
+  ${If} $0 == 0
+    StrCpy $RemovalRequired 1
+    StrCpy $FailureReason "Найдена прежняя служба приложения: SCM 0."
+    Goto failed
+  ${ElseIf} $0 == 1072
+    StrCpy $FailureReason "Удаление прежней версии ещё не завершено. Закройте окно служб, при необходимости перезагрузите Windows и повторите установку. (SCM 1072)"
+    Goto failed
+  ${ElseIf} $0 != 1060
+    StrCpy $FailureReason "Не удалось проверить службу приложения. Обратитесь к администратору. (SCM $0)"
     Goto failed
   ${EndIf}
 !macroend
@@ -168,7 +187,22 @@ prepare_cleanup:
   ${EndIf}
 !macroend
 
+; Только предложение открыть штатный интерфейс Windows. Не исполняем
+; UninstallString из реестра, не меняем SCM и не продолжаем установку.
+Function ShowRemovalRequired
+  IfSilent done
+  MessageBox MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON1 "Перед установкой новой версии необходимо удалить ранее установленное приложение «$RemovalName».$\r$\n$\r$\nОткройте «Программы и компоненты», выберите приложение и нажмите «Удалить». После завершения удаления снова запустите этот установщик.$\r$\n$\r$\nОткрыть список установленных программ сейчас?" /SD IDNO IDNO done
+  ClearErrors
+  ExecShell "open" "$SYSDIR\control.exe" '"$SYSDIR\appwiz.cpl"'
+  IfErrors 0 done
+  MessageBox MB_OK|MB_ICONINFORMATION "Не удалось открыть список программ. Нажмите Win+R, введите appwiz.cpl и удалите прежнюю версию приложения «$RemovalName»." /SD IDOK
+done:
+FunctionEnd
+
 Function .onInit
+  StrCpy $RemovalRequired 0
+  !include "metadata-runtime.nsh"
+  StrCpy $ProductDisplayName $R3
   StrCpy $FailureReason "Требуется Windows x64."
   ${IfNot} ${RunningX64}
     Goto failed
@@ -182,7 +216,11 @@ Function .onInit
   Return
 failed:
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Установка не может начаться.$\r$\n$FailureReason" /SD IDOK
+  ${If} $RemovalRequired == 1
+    Call ShowRemovalRequired
+  ${Else}
+    MessageBox MB_OK|MB_ICONSTOP "Установка не может начаться.$\r$\n$FailureReason" /SD IDOK
+  ${EndIf}
   Abort
 FunctionEnd
 
@@ -275,7 +313,11 @@ Section "WebAssistant"
 failed:
   DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. Автоматический rollback не реализован."
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Ошибка установки.$\r$\n$FailureReason" /SD IDOK
+  ${If} $RemovalRequired == 1
+    Call ShowRemovalRequired
+  ${Else}
+    MessageBox MB_OK|MB_ICONSTOP "Ошибка установки.$\r$\n$FailureReason" /SD IDOK
+  ${EndIf}
   Abort
 done:
 SectionEnd

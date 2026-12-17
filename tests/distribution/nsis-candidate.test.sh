@@ -121,6 +121,21 @@ grep -Fxq '  File "config\appsettings.example.json"' installer.nsi
 grep -Fxq '    ${If} $2 <> ${KIND}' installer.nsi
 ! grep -Fq '${If} $2 != ${KIND}' installer.nsi
 grep -Fq 'Установка не может начаться.$\r$\n$FailureReason' installer.nsi
+grep -Fq 'StrCpy $ProductDisplayName $R3' installer.nsi
+grep -Fq 'StrCpy $RemovalName $ProductDisplayName' installer.nsi
+grep -Fq 'ReadRegStr $0 HKLM "${ARP}" "DisplayName"' installer.nsi
+grep -Fq 'StrCpy $RemovalName $0' installer.nsi
+grep -Fq 'приложение «$RemovalName»' installer.nsi
+grep -Fq 'Открыть список установленных программ сейчас?' installer.nsi
+grep -Fq 'IfSilent done' installer.nsi
+grep -Fq 'ExecShell "open" "$SYSDIR\control.exe"' installer.nsi
+grep -Fq '"$SYSDIR\appwiz.cpl"' installer.nsi
+grep -Fq '/SD IDNO IDNO done' installer.nsi
+grep -Fq '${ElseIf} $0 != 1060' installer.nsi
+grep -Fq '${ElseIf} $0 == 1072' installer.nsi
+# The new action is only a Windows UI handoff, never automatic uninstall.
+! grep -Eq '^[[:space:]]*(Exec|ExecWait|ExecShell)[[:space:]].*UninstallString' installer.nsi
+[[ "$(grep -c 'Call ShowRemovalRequired' installer.nsi)" == 2 ]]
 # Регрессия прежней блокировки сохранённого состояния и scope удаления.
 ! grep -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
