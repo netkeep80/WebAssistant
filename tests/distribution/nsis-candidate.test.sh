@@ -128,8 +128,13 @@ grep -Fq 'StrCpy $RemovalName $0' installer.nsi
 grep -Fq 'приложение «$RemovalName»' installer.nsi
 grep -Fq 'Открыть список установленных программ сейчас?' installer.nsi
 grep -Fq 'IfSilent done' installer.nsi
-grep -Fq 'ExecShell "open" "$SYSDIR\control.exe"' installer.nsi
-grep -Fq '"$SYSDIR\appwiz.cpl"' installer.nsi
+grep -Fxq '  ExecShell "open" "$SYSDIR\control.exe" "/name Microsoft.ProgramsAndFeatures" SW_SHOWNORMAL' installer.nsi
+grep -Fq 'user32::GetShellWindow() p .r0' installer.nsi
+grep -Fq 'user32::GetWindowThreadProcessId(p r0, *i .r1)' installer.nsi
+grep -Fq 'user32::AllowSetForegroundWindow(i r1)' installer.nsi
+[[ "$(grep -c 'AllowSetForegroundWindow' installer.nsi)" == 1 ]]
+# Foreground handoff occurs only after explicit Yes, never in silent mode.
+[[ "$(sed -n '/^Function ShowRemovalRequired$/,/^FunctionEnd$/p' installer.nsi | grep -c 'AllowSetForegroundWindow')" == 1 ]]
 grep -Fq '/SD IDNO IDNO done' installer.nsi
 grep -Fq '${ElseIf} $0 != 1060' installer.nsi
 grep -Fq '${ElseIf} $0 == 1072' installer.nsi
