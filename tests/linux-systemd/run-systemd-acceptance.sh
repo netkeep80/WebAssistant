@@ -363,8 +363,10 @@ cat > /opt/webassist/appsettings.json <<'JSON'
 }
 JSON
 printf '%s\n' '{"WebAssistant":{"Cors":{"Enabled":false,"AllowedOrigins":[]}}}' > /opt/webassist/appsettings.Production.json
-cp /opt/webassist/appsettings.json /tmp/wa-config-original
-cp /opt/webassist/appsettings.Production.json /tmp/wa-config-environment
+mkdir -p -m 0700 /root/wa-config-acceptance
+# Expected bytes must survive the subsequent systemd container reboot.
+cp /opt/webassist/appsettings.json /root/wa-config-acceptance/original
+cp /opt/webassist/appsettings.Production.json /root/wa-config-acceptance/environment
 printf '%s\n' 'old example' > /etc/webassist/appsettings.example.json
 LEGACY_CONFIG
 
@@ -395,8 +397,8 @@ docker exec "$CONTAINER_NAME" rm -rf /tmp/webassistant-fail-apt
 assert_sane_configuration_preserved
 
 assert_persistent_config() {
-    docker exec "$CONTAINER_NAME" cmp /tmp/wa-config-original /etc/webassist/appsettings.json
-    docker exec "$CONTAINER_NAME" cmp /tmp/wa-config-environment /etc/webassist/appsettings.Production.json
+    docker exec "$CONTAINER_NAME" cmp /root/wa-config-acceptance/original /etc/webassist/appsettings.json
+    docker exec "$CONTAINER_NAME" cmp /root/wa-config-acceptance/environment /etc/webassist/appsettings.Production.json
     docker exec "$CONTAINER_NAME" cmp /webassistant-package/app/appsettings.example.json /etc/webassist/appsettings.example.json
     docker exec "$CONTAINER_NAME" test ! -e /opt/webassist/appsettings.json
     docker exec "$CONTAINER_NAME" test ! -e /opt/webassist/appsettings.Production.json
@@ -407,7 +409,7 @@ assert_persistent_config
 # legacy bytes are retained separately, even across a repeated install.
 docker exec "$CONTAINER_NAME" bash -c '
     printf "%s\n" "{\"WebAssistant\":{\"Port\":17655}}" > /opt/webassist/appsettings.json
-    cp /opt/webassist/appsettings.json /tmp/wa-config-conflict
+    cp /opt/webassist/appsettings.json /root/wa-config-acceptance/conflict
 '
 docker exec "$CONTAINER_NAME" /webassistant-package/install.sh
 assert_persistent_config
@@ -415,7 +417,7 @@ docker exec "$CONTAINER_NAME" bash -c '
     set -eu
     backups=(/etc/webassist/legacy-appsettings.json-*.bak)
     [[ ${#backups[@]} == 1 && -f "${backups[0]}" ]]
-    cmp /tmp/wa-config-conflict "${backups[0]}"
+    cmp /root/wa-config-acceptance/conflict "${backups[0]}"
 '
 echo "alt_p11_configuration_migration_preserve=PASS"
 
