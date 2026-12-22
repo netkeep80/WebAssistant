@@ -257,9 +257,11 @@ else
     config_mode="generated-default"
 fi
 
+cp -- "$product_root/build/common/appsettings.example.json" "$app_directory/appsettings.example.json"
 cp -- "$version_file" "$package_root/VERSION"
 cp -- "$install_root/install.sh" "$package_root/install.sh"
 cp -- "$install_root/runtime-dependencies.sh" "$package_root/runtime-dependencies.sh"
+cp -- "$install_root/configuration-lifecycle.sh" "$package_root/configuration-lifecycle.sh"
 cp -- "$install_root/uninstall.sh" "$package_root/uninstall.sh"
 {
     while IFS= read -r line || [[ -n "$line" ]]; do

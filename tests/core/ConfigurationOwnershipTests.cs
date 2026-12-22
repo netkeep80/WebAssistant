@@ -37,6 +37,7 @@ public sealed class ConfigurationOwnershipTests
 
         Assert.Contains("src/WebAssistant/appsettings.json", linux, StringComparison.Ordinal);
         Assert.Contains("build/common/default-appsettings.json", linux, StringComparison.Ordinal);
+        Assert.Contains("build/common/appsettings.example.json", linux, StringComparison.Ordinal);
         Assert.Contains("source-appsettings", linux, StringComparison.Ordinal);
         Assert.Contains("generated-default", linux, StringComparison.Ordinal);
     }
@@ -105,13 +106,12 @@ public sealed class ConfigurationOwnershipTests
     }
 
     [Fact]
-    public void LinuxInstaller_RequiresPackagedAppsettingsAndCopiesPayloadWithoutGeneratingDefaults()
+    public void LinuxInstaller_RequiresPackagedAppsettingsWithoutGeneratingDefaults()
     {
         var install = ReadRequired("webassist/install/linux/install.sh");
 
         Assert.Contains("source_config=\"$source_app/appsettings.json\"", install, StringComparison.Ordinal);
         Assert.Contains("[[ -f \"$source_config\" ]]", install, StringComparison.Ordinal);
-        Assert.Contains("cp -a -- \"$source_app\"/. \"$install_dir\"/", install, StringComparison.Ordinal);
 
         Assert.DoesNotContain("cat > \"$config_file\"", install, StringComparison.Ordinal);
         Assert.DoesNotContain("cat >\"$config_file\"", install, StringComparison.Ordinal);

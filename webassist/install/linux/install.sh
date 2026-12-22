@@ -11,11 +11,13 @@ source_app="$script_dir/app"
 source_config="$source_app/appsettings.json"
 source_service="$script_dir/webassist.service"
 runtime_helper="$script_dir/runtime-dependencies.sh"
+config_helper="$script_dir/configuration-lifecycle.sh"
 install_dir="/opt/webassist"
 log_dir="/var/log/webassistant"
 data_dir="/var/lib/webassistant"
 service_unit="/etc/systemd/system/webassist.service"
-config_file="$install_dir/appsettings.json"
+config_dir="/etc/webassist"
+config_file="$config_dir/appsettings.json"
 
 [[ -d "$source_app" ]] || {
     echo "Не найден каталог package app: $source_app" >&2
@@ -34,7 +36,12 @@ config_file="$install_dir/appsettings.json"
     exit 1
 }
 
-for command_name in systemctl groupadd groupdel useradd userdel usermod getent install; do
+[[ -f "$source_app/appsettings.example.json" && -f "$config_helper" ]] || {
+    echo "Package повреждён: отсутствует configuration example или lifecycle helper." >&2
+    exit 1
+}
+
+for command_name in systemctl groupadd groupdel useradd userdel usermod getent install sha256sum cmp mktemp ln; do
     command -v "$command_name" >/dev/null 2>&1 || {
         echo "Не найдена обязательная системная команда: $command_name" >&2
         exit 1
@@ -43,6 +50,8 @@ done
 
 # shellcheck source=/dev/null
 source "$runtime_helper"
+# shellcheck source=/dev/null
+source "$config_helper"
 ensure_webassistant_runtime_dependencies
 
 if ! getent group webassist >/dev/null 2>&1; then
@@ -74,11 +83,23 @@ if ! webassistant_airscan_loadable "$airscan_library" webassist; then
 fi
 echo "Регистрация драйверов SANE и права службы определяются административной конфигурацией; для диагностики используйте scanimage -L от имени webassist."
 
-systemctl stop webassist.service >/dev/null 2>&1 || true
+# Сначала останавливаем службу и устойчиво сохраняем прежние настройки.
+# Ошибка сохранения не позволяет удалять прежний payload.
+[[ ! -L "$install_dir" ]] || { echo "Недопустимая ссылка на installation root." >&2; exit 1; }
+webassistant_stop_installed_service
+webassistant_config_install
 
 mkdir -p -- "$install_dir" "$log_dir" "$data_dir"
-rm -rf -- "$install_dir"/*
-cp -a -- "$source_app"/. "$install_dir"/
+(
+    shopt -s dotglob nullglob
+    rm -rf -- "$install_dir"/*
+    for item in "$source_app"/*; do
+        case "${item##*/}" in
+            appsettings*.json) continue ;;
+        esac
+        cp -a -- "$item" "$install_dir"/
+    done
+)
 chmod 0755 -- "$install_dir/WebAssistant"
 
 chown -R root:root -- "$install_dir"

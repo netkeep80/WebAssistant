@@ -112,6 +112,8 @@ unzip -q "$artifact_path" -d "$extract_root"
 
 test -x "$payload_root/app/WebAssistant"
 test -f "$payload_root/app/appsettings.json"
+test -f "$payload_root/app/appsettings.example.json"
+test -f "$payload_root/configuration-lifecycle.sh"
 test -f "$payload_root/VERSION"
 test -x "$payload_root/install.sh"
 test -x "$payload_root/uninstall.sh"

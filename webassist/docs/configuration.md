@@ -10,13 +10,13 @@
 %ProgramData%\WebAssistant\config\appsettings.json
 ```
 
-На Linux конфигурация установленной службы находится по пути:
+На Linux рабочая конфигурация установленной службы также отделена от installation payload:
 
 ```text
-/opt/webassist/appsettings.json
+/etc/webassist/appsettings.json
 ```
 
-При ручном запуске опубликованного каталога вне Windows конфигурация находится рядом с приложением.
+При ручном запуске опубликованного Linux-каталога вне `/opt/webassist` конфигурация находится рядом с приложением.
 
 Канонические упаковщики выбирают **начальный seed** во время формирования пакета:
 
@@ -27,19 +27,22 @@
 
 Обычный uninstall Windows сохраняет каталог `%ProgramData%\WebAssistant\config`. Полное удаление конфигурации является отдельным явным purge-действием.
 
+На Linux seed используется только для отсутствующего активного файла. До замены payload после остановки службы `install.sh` переносит прежние `appsettings*.json` (кроме примера) из `/opt/webassist` в `/etc/webassist` без изменения байтов. Существующий постоянный файл остаётся главным; отличающаяся старая копия сохраняется как `legacy-<имя>-<sha256>.bak` вне runtime providers. Повтор установки не перезаписывает рабочие файлы. Установщик не копирует `appsettings*.json` в `/opt/webassist`. Каталог постоянных настроек имеет root-владельца и группу `webassist`, активные файлы доступны службе только на чтение; при повторном создании группы установщик восстанавливает этот доступ. Обычный uninstall и `--purge-data` оставляют настройки; `--purge-config` удаляет их явно. Новый uninstall также сохраняет legacy-файлы до удаления payload. Если старая версия уже уничтожила прежний конфиг, автоматическое восстановление невозможно.
+
 ## Всегда свежий пример
 
-Windows installer также устанавливает:
+Оба установщика также устанавливают актуальный пример:
 
 ```text
 %ProgramData%\WebAssistant\config\appsettings.example.json
+/etc/webassist/appsettings.example.json
 ```
 
 Этот файл принадлежит **установленной версии WebAssistant**, а не администратору. При install/upgrade/repair/reinstall он заменяется свежей package-версией и служит справочным примером всей актуальной configuration surface.
 
 `appsettings.example.json` **никогда не является runtime configuration provider**, в том числе если environment случайно называется `example`. Рабочие настройки изменяются только в `appsettings.json` и стандартных environment-specific runtime-файлах. Repository-owned source полного примера: `build/common/appsettings.example.json`.
 
-`build/common/default-appsettings.json` имеет другую роль: это минимальный безопасный seed. Default и example намеренно не совпадают.
+В примере есть Windows-пути; на Linux замените их на явно разрешённые абсолютные пути Linux. `build/common/default-appsettings.json` имеет другую роль: это минимальный безопасный seed. Default и example намеренно не совпадают.
 ## Полная структура
 
 Безопасная конфигурация репозитория по умолчанию:
@@ -194,7 +197,7 @@ WebAssistant может запускаться без секции `WebAssistant
 Обычный startup использует стандартный `WebApplication.CreateBuilder(args)`. Если в `appsettings*.json` найден native Windows path с одиночными обратными слешами, bootstrap сначала создаёт временную нормализованную копию этих JSON-файлов, а затем запускает тот же стандартный builder на ней. Изменения исходного файла во время работы зеркалируются в нормализованную копию, поэтому стандартный `reloadOnChange` сохраняется. Для конфигурации приложения более поздний источник переопределяет более ранний:
 
 1. `appsettings.json`;
-2. `appsettings.{Environment}.json`, если такой файл дополнительно присутствует в том же active configuration root (`%ProgramData%\WebAssistant\config` на Windows; application root в текущей Linux-модели);
+2. `appsettings.{Environment}.json`, если такой файл дополнительно присутствует в том же active configuration root (`%ProgramData%\WebAssistant\config` на Windows; `/etc/webassist` для установленной Linux-службы; application root для отдельного ручного запуска);
 3. переменные окружения;
 4. аргументы командной строки.
 
