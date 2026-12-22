@@ -15,6 +15,7 @@ public sealed class SystemServiceProductTests
         var packageScript = Path.Combine(product, "build", "linux", "package.sh");
         var installScript = Path.Combine(product, "install", "linux", "install.sh");
         var runtimeDependencyScript = Path.Combine(product, "install", "linux", "runtime-dependencies.sh");
+        var configurationLifecycleScript = Path.Combine(product, "install", "linux", "configuration-lifecycle.sh");
         var uninstallScript = Path.Combine(product, "install", "linux", "uninstall.sh");
         var unitFile = Path.Combine(product, "install", "linux", "webassist.service");
         var documentation = Path.Combine(product, "docs", "linux-service.md");
@@ -24,6 +25,7 @@ public sealed class SystemServiceProductTests
         Assert.True(File.Exists(packageScript));
         Assert.True(File.Exists(installScript));
         Assert.True(File.Exists(runtimeDependencyScript));
+        Assert.True(File.Exists(configurationLifecycleScript));
         Assert.True(File.Exists(uninstallScript));
         Assert.True(File.Exists(unitFile));
         Assert.True(File.Exists(documentation));
@@ -70,7 +72,14 @@ public sealed class SystemServiceProductTests
         Assert.Contains("WantedBy=multi-user.target", unit, StringComparison.Ordinal);
 
         var uninstall = File.ReadAllText(uninstallScript);
-        Assert.Contains("disable --now webassist.service", uninstall, StringComparison.OrdinalIgnoreCase);
+        var lifecycle = File.ReadAllText(configurationLifecycleScript);
+        Assert.Contains("systemctl stop webassist.service", lifecycle, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("configuration-lifecycle.sh", uninstall, StringComparison.Ordinal);
+        Assert.Contains("webassistant_stop_installed_service", uninstall, StringComparison.Ordinal);
+        Assert.Contains("systemctl disable webassist.service", uninstall, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("rm -rf -- \"$install_dir\"", uninstall, StringComparison.Ordinal);
+        Assert.True(uninstall.IndexOf("webassistant_stop_installed_service", StringComparison.Ordinal) <
+                    uninstall.IndexOf("rm -rf -- \"$install_dir\"", StringComparison.Ordinal));
         Assert.Contains("userdel webassist", uninstall, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("groupdel webassist", uninstall, StringComparison.OrdinalIgnoreCase);
     }

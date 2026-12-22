@@ -57,6 +57,15 @@ internal sealed class AppSettingsBootstrap : IDisposable
                 WindowsConfigurationLifecycle.ResolveCommonApplicationDataRoot());
             configurationRoot = state.ConfigurationRoot;
         }
+        else if (OperatingSystem.IsLinux() && PathsEqual(fullContentRoot, "/opt/webassist"))
+        {
+            configurationRoot = "/etc/webassist";
+            if (!File.Exists(Path.Combine(configurationRoot, "appsettings.json")))
+            {
+                throw new InvalidOperationException(
+                    "Отсутствует постоянная конфигурация /etc/webassist/appsettings.json.");
+            }
+        }
 
         return PrepareForConfigurationRoot(
             args,

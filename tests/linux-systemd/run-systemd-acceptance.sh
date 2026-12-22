@@ -65,6 +65,8 @@ trap cleanup EXIT
 
 test -x "$PACKAGE_DIRECTORY/app/WebAssistant"
 test -f "$PACKAGE_DIRECTORY/app/appsettings.json"
+test -f "$PACKAGE_DIRECTORY/app/appsettings.example.json"
+test -f "$PACKAGE_DIRECTORY/configuration-lifecycle.sh"
 test -f "$PACKAGE_DIRECTORY/VERSION"
 test -x "$PACKAGE_DIRECTORY/install.sh"
 test -x "$PACKAGE_DIRECTORY/uninstall.sh"
@@ -335,6 +337,39 @@ docker exec "$CONTAINER_NAME" rpm -q libsane
 docker exec "$CONTAINER_NAME" rpm -q sane
 docker exec "$CONTAINER_NAME" rpm -q sane-airscan
 docker exec "$CONTAINER_NAME" sh -c 'command -v airscan-discover >/dev/null'
+# Clean install: seed exact bytes, fresh example, no config in payload.
+docker exec "$CONTAINER_NAME" cmp /webassistant-package/app/appsettings.json /etc/webassist/appsettings.json
+docker exec "$CONTAINER_NAME" cmp /webassistant-package/app/appsettings.example.json /etc/webassist/appsettings.example.json
+docker exec "$CONTAINER_NAME" test ! -e /opt/webassist/appsettings.json
+docker exec "$CONTAINER_NAME" runuser -u webassist -- test -r /etc/webassist/appsettings.json
+if docker exec "$CONTAINER_NAME" runuser -u webassist -- test -w /etc/webassist/appsettings.json; then
+    echo "Служба не должна иметь права записи в рабочий config." >&2
+    exit 1
+fi
+
+# Воспроизводим legacy layout 0.3.118 перед повторной установкой.
+# Точный fixture с комментариями и дополнительным environment-файлом.
+docker exec -i "$CONTAINER_NAME" bash -s <<'LEGACY_CONFIG'
+set -euo pipefail
+systemctl stop webassist.service
+rm -- /etc/webassist/appsettings.json
+cat > /opt/webassist/appsettings.json <<'JSON'
+{
+  // Административская конфигурация, не package seed.
+  "WebAssistant": {
+    "Port": 17654,
+    "FileSystem": { "pilot": "/var/lib/webassistant" }
+  }
+}
+JSON
+printf '%s\n' '{"WebAssistant":{"Cors":{"Enabled":false,"AllowedOrigins":[]}}}' > /opt/webassist/appsettings.Production.json
+mkdir -p -m 0700 /root/wa-config-acceptance
+# Expected bytes must survive the subsequent systemd container reboot.
+cp /opt/webassist/appsettings.json /root/wa-config-acceptance/original
+cp /opt/webassist/appsettings.Production.json /root/wa-config-acceptance/environment
+printf '%s\n' 'old example' > /etc/webassist/appsettings.example.json
+LEGACY_CONFIG
+
 echo "p11: метаданные RPM sane-airscan и сохранность настроек"
 docker exec "$CONTAINER_NAME" rpm -q --scripts sane-airscan
 docker exec "$CONTAINER_NAME" rpm -q --queryformat '[%{FILENAMES}\t%{FILEFLAGS:fflags}\n]' sane-airscan
@@ -360,6 +395,31 @@ if ! docker exec \
 fi
 docker exec "$CONTAINER_NAME" rm -rf /tmp/webassistant-fail-apt
 assert_sane_configuration_preserved
+
+assert_persistent_config() {
+    docker exec "$CONTAINER_NAME" cmp /root/wa-config-acceptance/original /etc/webassist/appsettings.json
+    docker exec "$CONTAINER_NAME" cmp /root/wa-config-acceptance/environment /etc/webassist/appsettings.Production.json
+    docker exec "$CONTAINER_NAME" cmp /webassistant-package/app/appsettings.example.json /etc/webassist/appsettings.example.json
+    docker exec "$CONTAINER_NAME" test ! -e /opt/webassist/appsettings.json
+    docker exec "$CONTAINER_NAME" test ! -e /opt/webassist/appsettings.Production.json
+}
+assert_persistent_config
+
+# Transition conflict: existing persistent file remains authoritative;
+# legacy bytes are retained separately, even across a repeated install.
+docker exec "$CONTAINER_NAME" bash -c '
+    printf "%s\n" "{\"WebAssistant\":{\"Port\":17655}}" > /opt/webassist/appsettings.json
+    cp /opt/webassist/appsettings.json /root/wa-config-acceptance/conflict
+'
+docker exec "$CONTAINER_NAME" /webassistant-package/install.sh
+assert_persistent_config
+docker exec "$CONTAINER_NAME" bash -c '
+    set -eu
+    backups=(/etc/webassist/legacy-appsettings.json-*.bak)
+    [[ ${#backups[@]} == 1 && -f "${backups[0]}" ]]
+    cmp /root/wa-config-acceptance/conflict "${backups[0]}"
+'
+echo "alt_p11_configuration_migration_preserve=PASS"
 
 assert_service_enabled_active() {
     if ! docker exec "$CONTAINER_NAME" systemctl is-enabled --quiet webassist.service; then
@@ -438,6 +498,11 @@ assert_no_listener() {
 wait_for_health
 assert_daily_log
 assert_loopback_only
+assert_config_runtime() {
+    docker exec "$CONTAINER_NAME" curl --fail --silent --show-error "http://127.0.0.1:${PORT}/v1/filesystem/roots" |
+        python3 -c 'import json,sys; assert json.load(sys.stdin)["roots"] == ["pilot"]'
+}
+assert_config_runtime
 
 # Штатный список отражает зарегистрированные конечные точки, а не наличие физического МФУ.
 assert_scanner_listing() {
@@ -600,6 +665,21 @@ if docker exec "$CONTAINER_NAME" getent passwd webassist >/dev/null || docker ex
     exit 1
 fi
 assert_no_listener
+assert_sane_configuration_preserved
+assert_persistent_config
+
+# Ordinary uninstall/reinstall keeps active and environment-specific bytes.
+docker exec "$CONTAINER_NAME" /webassistant-package/install.sh
+assert_persistent_config
+wait_for_health
+assert_config_runtime
+docker exec "$CONTAINER_NAME" /webassistant-package/uninstall.sh --purge-data
+assert_persistent_config
+docker exec "$CONTAINER_NAME" test ! -e "$LOG_DIR"
+docker exec "$CONTAINER_NAME" test ! -e "$DATA_DIR"
+docker exec "$CONTAINER_NAME" /webassistant-package/uninstall.sh --purge-config
+docker exec "$CONTAINER_NAME" test ! -e /etc/webassist
+echo "alt_p11_configuration_uninstall_reinstall_purge=PASS"
 assert_sane_configuration_preserved
 
 cache_inventory "$CONTAINER_NAME" final

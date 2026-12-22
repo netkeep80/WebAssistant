@@ -158,7 +158,8 @@
     "webassist/build/distribution/update-config-repo.sh",
     "webassist/build/distribution/publish-config-version.sh",
     "webassist/install/linux/runtime-dependencies.sh",
-    "tests/core/LinuxRuntimeDependencyTests.cs"
+    "tests/core/LinuxRuntimeDependencyTests.cs",
+    "webassist/install/linux/configuration-lifecycle.sh"
   ],
   "vectors": [
     {
@@ -680,13 +681,14 @@
     {
       "id": "WA-C-CONFIG-DOCUMENTATION-001",
       "kind": "positive",
-      "assertion": "Каноническое описание active runtime configuration, JSON schema и устанавливаемый appsettings.example.json согласованы с безопасным default seed и текущими правилами чтения, persistent Windows ownership и проверки; изменение configuration semantic source нельзя провести без обязательного co-change полного примера и current configuration artifacts.",
+      "assertion": "Каноническое описание active runtime configuration, JSON schema и устанавливаемый appsettings.example.json согласованы с безопасным default seed и текущими правилами чтения, persistent Windows/Linux ownership и проверки; изменение configuration semantic source нельзя провести без обязательного co-change полного примера и current configuration artifacts.",
       "requirements": [
         "WA-CONFIG-001",
         "WA-DIST-003",
         "WA-CORS-001",
         "WA-FS-001",
-        "WA-CONFIG-002"
+        "WA-CONFIG-002",
+        "WA-CONFIG-003"
       ],
       "evidence": [
         "webassist/docs/configuration.md",
@@ -700,7 +702,9 @@
         "webassist/build/common/appsettings.example.json",
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "tests/core/WindowsConfigurationLifecycleTests.cs"
+        "tests/core/WindowsConfigurationLifecycleTests.cs",
+        "webassist/install/linux/configuration-lifecycle.sh",
+        "webassist/docs/linux-service.md"
       ]
     },
     {
@@ -768,10 +772,11 @@
     {
       "id": "WA-C-PACKAGE-CONFIG-001",
       "kind": "negative",
-      "assertion": "Distribution candidate фиксирует package-time seed selection: source appsettings exact bytes при наличии либо safe default при отсутствии. На Windows seed является MSI input, active config устанавливается только в persistent ProgramData и existing config не перезаписывается; Program Files appsettings.json отсутствует, а installer-owned appsettings.example.json обновляется независимо. Linux packaged-config semantics сохраняются.",
+      "assertion": "Distribution candidate фиксирует package-time seed selection: source appsettings exact bytes при наличии либо safe default при отсутствии. На Windows seed является MSI input, active config устанавливается только в persistent ProgramData и existing config не перезаписывается; Program Files appsettings.json отсутствует, а installer-owned appsettings.example.json обновляется независимо. На Linux active config существует только в /etc/webassist для установленной службы; существующий config сохраняется, пример обновляется независимо.",
       "requirements": [
         "WA-DIST-003",
-        "WA-CONFIG-002"
+        "WA-CONFIG-002",
+        "WA-CONFIG-003"
       ],
       "evidence": [
         "tests/core/DistributionContractCandidateTests.cs",
@@ -784,7 +789,9 @@
         "webassist/build/common/appsettings.example.json",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
         "tests/core/WindowsConfigurationLifecycleTests.cs",
-        "webassist/build/windows/installer/Package.wxs"
+        "webassist/build/windows/installer/Package.wxs",
+        "webassist/install/linux/configuration-lifecycle.sh",
+        "tests/linux-systemd/run-systemd-acceptance.sh"
       ]
     },
     {
@@ -816,6 +823,28 @@
         "tests/windows-service/run-service-acceptance.ps1",
         "tests/windows-service/run-installer-acceptance.ps1",
         "tests/windows-service/run-upgrade-acceptance.ps1"
+      ]
+    },
+    {
+      "id": "WA-C-LINUX-CONFIG-LIFECYCLE-001",
+      "kind": "positive",
+      "assertion": "Linux installer acceptance проверяет exact seed на clean install, отсутствие runtime appsettings.json в /opt/webassist, чтение и запрет записи рабочей конфигурации службой, побайтную миграцию legacy appsettings.json и environment-файла, сохранение существующей persistent authority при конфликте, backup legacy bytes, свежий example, actual HTTP roots из persistent config, обычный uninstall/reinstall, независимый --purge-data и явный --purge-config. Физическая ALT Linux 10.1 проверка остаётся отдельной от CI-контейнера.",
+      "requirements": [
+        "WA-CONFIG-001",
+        "WA-CONFIG-003",
+        "WA-DIST-003",
+        "WA-ALT-INSTALL-001"
+      ],
+      "evidence": [
+        "webassist/install/linux/install.sh",
+        "webassist/install/linux/uninstall.sh",
+        "webassist/install/linux/configuration-lifecycle.sh",
+        "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
+        "webassist/build/linux/package.sh",
+        "tests/linux-systemd/run-systemd-acceptance.sh",
+        "tests/linux-systemd/run-installer-acceptance.sh",
+        "webassist/docs/configuration.md",
+        "webassist/docs/linux-service.md"
       ]
     },
     {
@@ -874,9 +903,10 @@
     {
       "id": "WA-C-ALT-INSTALLER-001",
       "kind": "positive",
-      "assertion": "Кандидат распространения определяет канонический ZIP-архив ALT Linux 10.1 с настраиваемым именем артефакта и отображаемым наименованием, упакованной конфигурацией, VERSION, сценариями установки и удаления и жизненным циклом systemd при неизменных технических идентификаторах исполняемого файла, модуля и путей; системные зависимости среды выполнения могут устанавливаться через apt-rpm. Стандартный sane-airscan проверяется и при отсутствии устанавливается до запуска службы; проверяются разрешение динамических зависимостей и загрузка библиотеки от имени webassist через dlopen(RTLD_NOW), а также наличие экспортируемых точек входа SANE через dlsym. Проверка выполняется через ctypes штатного Python 3; отсутствие необходимого модуля после установки пакета является ошибкой. При отсутствии runuser устанавливается util-linux и повторно проверяется наличие команды; проверка подтверждает действительный непривилегированный UID. Повторная установка не изменяет состояние apt-rpm, неполная установка отклоняется. Административные файлы сохраняются побайтно, проверяются также права штатного файла регистрации. Новый файл dll.d/airscan.rpmnew рядом с существующим исходным файлом сохраняется вне области чтения SANE без интерпретации содержимого. Проверяются отказ архивирования и повторная установка при неразрешённой копии, в том числе при уже установленном пакете; фактическая регистрация в SANE проверяется независимо с учётом прав службы, включая кавычки, сохранность копии, повторную установку без apt и сохранность исходной конфигурации после перезапуска и удаления службы. Проверяются устойчивое свидетельство до пакетной операции, отказ записи, прерывание, изменение исходного содержимого и прав без RPM-копии, блокирование повтора и явное административное разрешение; реальный пакетный сценарий с совпадающим содержимым и отличающимися правами и чистая регистрация без исходного файла. Устройство не требуется для установки и проверки работоспособности; сетевое обнаружение и физическое сканирование проверяются отдельно.",
+      "assertion": "Кандидат распространения определяет канонический ZIP-архив ALT Linux 10.1 с настраиваемым именем артефакта и отображаемым наименованием, упакованной конфигурацией, VERSION, сценариями установки и удаления и жизненным циклом systemd при неизменных технических идентификаторах исполняемого файла, модуля и путей; системные зависимости среды выполнения могут устанавливаться через apt-rpm. Стандартный sane-airscan проверяется и при отсутствии устанавливается до запуска службы; проверяются разрешение динамических зависимостей и загрузка библиотеки от имени webassist через dlopen(RTLD_NOW), а также наличие экспортируемых точек входа SANE через dlsym. Проверка выполняется через ctypes штатного Python 3; отсутствие необходимого модуля после установки пакета является ошибкой. При отсутствии runuser устанавливается util-linux и повторно проверяется наличие команды; проверка подтверждает действительный непривилегированный UID. Повторная установка не изменяет состояние apt-rpm, неполная установка отклоняется. Административные файлы сохраняются побайтно, проверяются также права штатного файла регистрации. Новый файл dll.d/airscan.rpmnew рядом с существующим исходным файлом сохраняется вне области чтения SANE без интерпретации содержимого. Проверяются отказ архивирования и повторная установка при неразрешённой копии, в том числе при уже установленном пакете; фактическая регистрация в SANE проверяется независимо с учётом прав службы, включая кавычки, сохранность копии, повторную установку без apt и сохранность исходной конфигурации после перезапуска и удаления службы. Проверяются устойчивое свидетельство до пакетной операции, отказ записи, прерывание, изменение исходного содержимого и прав без RPM-копии, блокирование повтора и явное административное разрешение; реальный пакетный сценарий с совпадающим содержимым и отличающимися правами и чистая регистрация без исходного файла. Устройство не требуется для установки и проверки работоспособности; сетевое обнаружение и физическое сканирование проверяются отдельно. Lifecycle конфигурации проверяется по WA-C-LINUX-CONFIG-LIFECYCLE-001.",
       "requirements": [
-        "WA-ALT-INSTALL-001"
+        "WA-ALT-INSTALL-001",
+        "WA-CONFIG-003"
       ],
       "evidence": [
         "tests/core/DistributionContractCandidateTests.cs",
@@ -890,7 +920,8 @@
         ".github/workflows/build-installers.yml",
         ".github/workflows/installer-acceptance.yml",
         "webassist/install/linux/runtime-dependencies.sh",
-        "tests/core/LinuxRuntimeDependencyTests.cs"
+        "tests/core/LinuxRuntimeDependencyTests.cs",
+        "webassist/install/linux/configuration-lifecycle.sh"
       ]
     },
     {

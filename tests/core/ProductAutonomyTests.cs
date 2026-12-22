@@ -294,7 +294,11 @@ public sealed class ProductAutonomyTests
         Assert.Contains("%ProgramData%\\WebAssistant\\config\\appsettings.json", readme, StringComparison.Ordinal);
         Assert.Contains("appsettings.example.json", readme, StringComparison.Ordinal);
         Assert.Contains("persistent", readme, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("После формирования ZIP `appsettings.json` является неизменяемой частью пакета.", linux, StringComparison.Ordinal);
+        Assert.Contains("После формирования ZIP `appsettings.json` является начальным файлом пакета", linux, StringComparison.Ordinal);
+        Assert.Contains("установка использует его только если постоянный файл отсутствует", linux, StringComparison.Ordinal);
+        Assert.Contains("/etc/webassist/appsettings.json", linux, StringComparison.Ordinal);
+        Assert.Contains("Существующая постоянная конфигурация не заменяется", linux, StringComparison.Ordinal);
+        Assert.Contains("--purge-config", linux, StringComparison.Ordinal);
         Assert.Contains("WebAssistant-win-x64-<VERSION>.exe", windows, StringComparison.Ordinal);
         Assert.Contains("WebAssistant-linux-x64-<VERSION>.zip", linux, StringComparison.Ordinal);
         Assert.Contains("ALT Linux 10.1", linux, StringComparison.Ordinal);
