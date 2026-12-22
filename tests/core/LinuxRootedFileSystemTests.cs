@@ -24,6 +24,25 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
     }
 
     [Fact]
+    public void LinuxMetadata_DoesNotImportUnavailableLegacyLibcSymbols()
+    {
+        // ALT Linux p10 (glibc 2.32): эти публичные символы отсутствуют.
+        var imports = typeof(LinuxRootedFileSystem)
+            .GetMethods(System.Reflection.BindingFlags.NonPublic |
+                        System.Reflection.BindingFlags.Static)
+            .SelectMany(method => method.GetCustomAttributes(
+                typeof(DllImportAttribute), false).Cast<DllImportAttribute>())
+            .Select(import => import.EntryPoint)
+            .ToArray();
+
+        Assert.DoesNotContain("fstat", imports);
+        Assert.DoesNotContain("fstatat", imports);
+        Assert.DoesNotContain("fstat64", imports);
+        Assert.DoesNotContain("fstatat64", imports);
+        Assert.Contains("statx", imports);
+    }
+
+    [Fact]
     public async Task LinuxRootedFileSystem_NormalOperationsStayInsideRoot()
     {
         if (!OperatingSystem.IsLinux())

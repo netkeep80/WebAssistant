@@ -25,7 +25,15 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
 
     private const int AT_SYMLINK_NOFOLLOW = 0x100;
     private const int AT_REMOVEDIR = 0x200;
+    private const int AT_EMPTY_PATH = 0x1000;
+    private const uint STATX_TYPE = 0x001;
+    private const uint STATX_NLINK = 0x004;
+    private const uint STATX_MTIME = 0x040;
+    private const uint STATX_CTIME = 0x080;
+    private const uint STATX_SIZE = 0x200;
     private const uint STATX_BTIME = 0x800;
+    private const uint RequiredStatXMask =
+        STATX_TYPE | STATX_NLINK | STATX_MTIME | STATX_CTIME | STATX_SIZE;
     private const uint RENAME_NOREPLACE = 1;
 
     private const int F_SETOWN = 8;
@@ -561,7 +569,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
             foreach (var name in EnumerateNames(stagingFd))
             {
                 if (!FileSystemInternalNames.IsOwnedStagingFileName(name) ||
-                    FStatAt(stagingFd, name, out var stat, AT_SYMLINK_NOFOLLOW) != 0 ||
+                    ReadMetadataAt(stagingFd, name, out var stat, AT_SYMLINK_NOFOLLOW) != 0 ||
                     (stat.StMode & S_IFMT) != S_IFREG ||
                     stat.StNlink != 1)
                 {
@@ -761,7 +769,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         string name,
         out RootedFileSystemEntry entry)
     {
-        if (FStatAt(
+        if (ReadMetadataAt(
                 directoryFd,
                 name,
                 out var stat,
@@ -813,22 +821,17 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
             name,
             kind,
             size,
-            CreationTimestamp(directoryFd, name, stat),
+            CreationTimestamp(stat),
             ToTimestamp(stat.StMtim),
             restriction);
         return true;
     }
 
-    private static DateTimeOffset CreationTimestamp(int directoryFd, string name, LinuxStat fallback)
+    private static DateTimeOffset CreationTimestamp(LinuxStatX fallback)
     {
-        if (StatX(directoryFd, name, AT_SYMLINK_NOFOLLOW, STATX_BTIME, out var extended) == 0 &&
-            (extended.Mask & STATX_BTIME) != 0)
+        if ((fallback.Mask & STATX_BTIME) != 0)
         {
-            return ToTimestamp(new LinuxTimespec
-            {
-                Seconds = extended.Birth.Seconds,
-                Nanoseconds = extended.Birth.Nanoseconds
-            });
+            return ToTimestamp(fallback.Birth);
         }
 
         var change = fallback.StCtim;
@@ -844,7 +847,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         int destinationDirectoryFd,
         string destinationName)
     {
-        if (FStatAt(
+        if (ReadMetadataAt(
                 destinationDirectoryFd,
                 destinationName,
                 out var stat,
@@ -875,9 +878,9 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         EnsureSingleLink(stat);
     }
 
-    private static LinuxStat ReadEntryStat(int directoryFd, string name)
+    private static LinuxStatX ReadEntryStat(int directoryFd, string name)
     {
-        if (FStatAt(
+        if (ReadMetadataAt(
                 directoryFd,
                 name,
                 out var stat,
@@ -891,9 +894,9 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         return stat;
     }
 
-    private static LinuxStat ReadStat(SafeFileHandle handle)
+    private static LinuxStatX ReadStat(SafeFileHandle handle)
     {
-        if (FStat(GetFd(handle), out var stat) != 0)
+        if (ReadMetadataAt(GetFd(handle), "", out var stat, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) != 0)
         {
             throw MapOpenError(
                 Marshal.GetLastPInvokeError(),
@@ -903,7 +906,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         return stat;
     }
 
-    private static void EnsureRegularFile(LinuxStat stat)
+    private static void EnsureRegularFile(LinuxStatX stat)
     {
         if ((stat.StMode & S_IFMT) != S_IFREG)
         {
@@ -911,7 +914,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         }
     }
 
-    private static void EnsureSingleLink(LinuxStat stat)
+    private static void EnsureSingleLink(LinuxStatX stat)
     {
         if (stat.StNlink > 1)
         {
@@ -921,7 +924,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         }
     }
 
-    private static DateTimeOffset ToTimestamp(LinuxTimespec value)
+    private static DateTimeOffset ToTimestamp(LinuxStatXTimestamp value)
     {
         try
         {
@@ -1173,13 +1176,6 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct LinuxTimespec
-    {
-        internal long Seconds;
-        internal long Nanoseconds;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     private struct LinuxDirent
     {
         internal ulong Inode;
@@ -1193,7 +1189,18 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
     private struct LinuxStatX
     {
         [FieldOffset(0)] internal uint Mask;
+        [FieldOffset(16)] internal uint StNlink;
+        [FieldOffset(28)] internal ushort StMode;
+        [FieldOffset(40)] internal ulong Size;
         [FieldOffset(80)] internal LinuxStatXTimestamp Birth;
+        [FieldOffset(96)] internal LinuxStatXTimestamp StCtim;
+        [FieldOffset(112)] internal LinuxStatXTimestamp StMtim;
+
+        internal bool HasRequiredMetadata =>
+            (Mask & RequiredStatXMask) == RequiredStatXMask &&
+            Size <= long.MaxValue;
+
+        internal long StSize => checked((long)Size);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1202,28 +1209,6 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         internal long Seconds;
         internal uint Nanoseconds;
         internal int Reserved;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LinuxStat
-    {
-        internal ulong StDev;
-        internal ulong StIno;
-        internal ulong StNlink;
-        internal uint StMode;
-        internal uint StUid;
-        internal uint StGid;
-        internal int Pad0;
-        internal ulong StRdev;
-        internal long StSize;
-        internal long StBlksize;
-        internal long StBlocks;
-        internal LinuxTimespec StAtim;
-        internal LinuxTimespec StMtim;
-        internal LinuxTimespec StCtim;
-        internal long Reserved0;
-        internal long Reserved1;
-        internal long Reserved2;
     }
 
     [DllImport("libc", SetLastError = true, EntryPoint = "open")]
@@ -1261,15 +1246,20 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         string newPath,
         uint flags);
 
-    [DllImport("libc", SetLastError = true, EntryPoint = "fstat")]
-    private static extern int FStat(int fd, out LinuxStat stat);
+    // statx имеет стабильный Linux UAPI и доступен в glibc 2.32 (ALT p10).
+    // AT_EMPTY_PATH проверяет именно открытый fd, а не pathname.
+    private static int ReadMetadataAt(int directoryFd, string path, out LinuxStatX stat, int flags)
+    {
+        var result = StatX(directoryFd, path, flags, RequiredStatXMask | STATX_BTIME, out stat);
+        if (result == 0 && !stat.HasRequiredMetadata)
+        {
+            throw new FileSystemOperationException(
+                FileSystemErrorCodes.FileSystemUnavailable,
+                "Ядро Linux не предоставило обязательные метаданные объекта.");
+        }
 
-    [DllImport("libc", SetLastError = true, EntryPoint = "fstatat")]
-    private static extern int FStatAt(
-        int directoryFd,
-        string path,
-        out LinuxStat stat,
-        int flags);
+        return result;
+    }
 
     [DllImport("libc", SetLastError = true, EntryPoint = "statx")]
     private static extern int StatX(
