@@ -31,15 +31,11 @@ public sealed class FilePublicationTests : IDisposable
         await source.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(File.Exists(Path.Combine(root, "incoming", "payload.bin")));
 
-        // Any physical staging container inside the writable exchange directory
-        // must deny traversal to all other users throughout streaming.
+        // Linux uses an unnamed inode: even a partially written upload has
+        // no entry in the exchange directory.
         if (OperatingSystem.IsLinux())
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")))
-            {
-                Assert.True(Directory.Exists(entry));
-                Assert.Equal((UnixFileMode)0x1C0, File.GetUnixFileMode(entry) & (UnixFileMode)0x1FF);
-            }
+            Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
         }
 
         source.Release();
@@ -90,8 +86,15 @@ public sealed class FilePublicationTests : IDisposable
         var stagingDirectory = Path.Combine(
             root,
             FileSystemInternalNames.StagingDirectory);
-        Assert.True(Directory.Exists(stagingDirectory));
-        Assert.Empty(Directory.EnumerateFileSystemEntries(stagingDirectory));
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.False(Directory.Exists(stagingDirectory));
+        }
+        else
+        {
+            Assert.True(Directory.Exists(stagingDirectory));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(stagingDirectory));
+        }
     }
 
     [Fact]
@@ -180,6 +183,123 @@ public sealed class FilePublicationTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task LinuxPublication_ParentReplacedDuringUploadDoesNotReceiveFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await fileSystem.CreateDirectoryAsync("incoming");
+        using var source = new GatedReadStream("complete"u8.ToArray());
+        var publication = fileSystem.PublishNewFileAsync("incoming/file.bin", source).AsTask();
+        await source.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Directory.Move(Path.Combine(root, "incoming"), Path.Combine(root, "moved"));
+        Directory.CreateDirectory(Path.Combine(root, "incoming"));
+        source.Release();
+
+        var error = await Assert.ThrowsAsync<FileSystemOperationException>(async () => await publication);
+        Assert.Equal(FileSystemErrorCodes.UnsafeLink, error.Code);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(root, "moved")));
+    }
+
+    [Fact]
+    public async Task LinuxPublication_SourceFailureLeavesNoNames()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        await fileSystem.CreateDirectoryAsync("incoming");
+        using var source = new FailingReadStream();
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await fileSystem.PublishNewFileAsync("incoming/file.bin", source));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
+    }
+
+    private const string CrashRootVariable = "WA_TEST_UNNAMED_UPLOAD_CRASH_ROOT";
+
+    [Fact]
+    public async Task LinuxPublication_KilledProcessLeavesNoNames()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        var crashRoot = Path.Combine(root, "crash");
+        Directory.CreateDirectory(crashRoot);
+        var ready = crashRoot + ".ready";
+        var info = new System.Diagnostics.ProcessStartInfo(
+            Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        info.ArgumentList.Add("vstest");
+        info.ArgumentList.Add(typeof(FilePublicationTests).Assembly.Location);
+        info.ArgumentList.Add("--TestCaseFilter:FullyQualifiedName=" +
+            typeof(FilePublicationTests).FullName + "." + nameof(LinuxPublication_InterruptedUploadChild));
+        info.Environment[CrashRootVariable] = crashRoot;
+
+        using var process = System.Diagnostics.Process.Start(info)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            while (!File.Exists(ready))
+            {
+                if (process.HasExited)
+                {
+                    Assert.Fail($"Дочерний тест завершился до записи: {await stdout} {await stderr}");
+                }
+
+                await Task.Delay(50, timeout.Token);
+            }
+
+            Assert.Empty(Directory.EnumerateFileSystemEntries(crashRoot));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        }
+
+        // Проверка без перезапуска службы и без запуска очистки.
+        Assert.Empty(Directory.EnumerateFileSystemEntries(crashRoot));
+        using var restarted = new LinuxRootedFileSystem(crashRoot);
+        await restarted.PublishNewFileAsync("file.bin", new MemoryStream("retry"u8.ToArray()));
+        Assert.Equal("retry", await File.ReadAllTextAsync(Path.Combine(crashRoot, "file.bin")));
+        Assert.Single(Directory.EnumerateFileSystemEntries(crashRoot));
+    }
+
+    [Fact]
+    public async Task LinuxPublication_InterruptedUploadChild()
+    {
+        var crashRoot = Environment.GetEnvironmentVariable(CrashRootVariable);
+        if (!OperatingSystem.IsLinux() || string.IsNullOrEmpty(crashRoot)) return;
+
+        // Тест выполняется в отдельном процессе, чтобы не менять umask
+        // других тестов. Перед публикацией уже созданы и проверены 0664/0777.
+        _ = Umask(0x3F); // 0077
+        using var child = new LinuxRootedFileSystem(crashRoot);
+        await child.CreateDirectoryAsync("directory");
+        Assert.Equal((UnixFileMode)0x1FF, File.GetUnixFileMode(Path.Combine(crashRoot, "directory")));
+        await child.PublishNewFileAsync("mode.bin", new MemoryStream("mode"u8.ToArray()));
+        Assert.Equal((UnixFileMode)0x1B4, File.GetUnixFileMode(Path.Combine(crashRoot, "mode.bin")));
+        await child.DeleteFileAsync("mode.bin");
+        await child.DeleteEmptyDirectoryAsync("directory");
+        Assert.Equal(0x3Fu, Umask(0x3F));
+
+        using var source = new GatedReadStream(new byte[128 * 1024], gateAfterFirstRead: true);
+        var publication = child.PublishNewFileAsync("file.bin", source).AsTask();
+        await source.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await File.WriteAllTextAsync(crashRoot + ".ready", "partial");
+        await publication; // родитель завершает процесс через SIGKILL
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "umask")]
+    private static extern uint Umask(uint mode);
+
     private static async Task<Exception?> CaptureAsync(Func<Task> action)
     {
         try
@@ -220,6 +340,18 @@ public sealed class FilePublicationTests : IDisposable
         }
     }
 
+    private sealed class FailingReadStream() : MemoryStream(new byte[128 * 1024])
+    {
+        private bool started;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (started) throw new IOException("source failure");
+            started = true;
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
     private sealed class GatedReadStream : Stream
     {
         private readonly MemoryStream inner;
@@ -228,10 +360,13 @@ public sealed class FilePublicationTests : IDisposable
         private readonly TaskCompletionSource release =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool gateUsed;
+        private readonly bool gateAfterFirstRead;
+        private bool firstRead;
 
-        internal GatedReadStream(byte[] bytes)
+        internal GatedReadStream(byte[] bytes, bool gateAfterFirstRead = false)
         {
             inner = new MemoryStream(bytes, writable: false);
+            this.gateAfterFirstRead = gateAfterFirstRead;
         }
 
         internal TaskCompletionSource ReadStarted => readStarted;
@@ -255,6 +390,12 @@ public sealed class FilePublicationTests : IDisposable
             Memory<byte> buffer,
             CancellationToken cancellationToken = default)
         {
+            if (gateAfterFirstRead && !firstRead)
+            {
+                firstRead = true;
+                return await inner.ReadAsync(buffer, cancellationToken);
+            }
+
             if (!gateUsed)
             {
                 gateUsed = true;

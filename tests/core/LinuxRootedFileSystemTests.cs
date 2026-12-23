@@ -191,6 +191,55 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
         Assert.Equal(4, Directory.EnumerateFileSystemEntries(exchange).Count());
     }
 
+    [Fact]
+    public async Task LinuxPublication_RestrictiveOwnerAclUsesNativeCreationWithoutResidue()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fileSystem = new LinuxRootedFileSystem(root);
+        var parent = Directory.CreateDirectory(Path.Combine(root, "restricted")).FullName;
+        // user::r-x, group::---, other::---: старый staging требовал rwx
+        // у владельца промежуточного каталога, хотя создание файла возможно.
+        var acl = Convert.FromHexString("0200000001000500FFFFFFFF04000000FFFFFFFF20000000FFFFFFFF");
+        Assert.Equal(0, SetXattr(parent, "system.posix_acl_default", acl, (nuint)acl.Length, 0));
+
+        await fileSystem.CreateDirectoryAsync("restricted/child");
+        var child = Path.Combine(parent, "child");
+        Assert.Equal((UnixFileMode)0x140, File.GetUnixFileMode(child)); // 0500
+        Assert.Equal(acl, ReadAcl(child, "system.posix_acl_default"));
+
+        await fileSystem.PublishNewFileAsync("restricted/item.bin", new MemoryStream("complete"u8.ToArray()));
+        var file = Path.Combine(parent, "item.bin");
+        Assert.Equal((UnixFileMode)0x100, File.GetUnixFileMode(file)); // 0400
+        Assert.Equal("complete", await File.ReadAllTextAsync(file));
+        Assert.Equal(acl, ReadAcl(parent, "system.posix_acl_default"));
+        Assert.Equal(2, Directory.EnumerateFileSystemEntries(parent).Count());
+        await fileSystem.DeleteFileAsync("restricted/item.bin");
+        await fileSystem.DeleteEmptyDirectoryAsync("restricted/child");
+        Assert.Empty(Directory.EnumerateFileSystemEntries(parent));
+    }
+
+    [Fact]
+    public async Task LinuxPublication_ConcurrentDirectoryCreationDoesNotReplaceEntries()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var fileSystem = new LinuxRootedFileSystem(root);
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+        {
+            try
+            {
+                await fileSystem.CreateDirectoryAsync("same");
+                return "created";
+            }
+            catch (FileSystemOperationException error)
+            {
+                return error.Code;
+            }
+        }));
+        Assert.Single(results, result => result == "created");
+        Assert.Equal(7, results.Count(result => result == FileSystemErrorCodes.DestinationExists));
+        Assert.Single(Directory.EnumerateFileSystemEntries(root));
+    }
+
     private static void AssertNoAcl(string path, string name)
     {
         var size = GetXattr(path, name, new byte[1], 0);
@@ -364,7 +413,22 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
         var path=Path.Combine(root,"created.txt");await File.WriteAllTextAsync(path,"x");using var fileSystem=new LinuxRootedFileSystem(root);var before=Assert.Single((await fileSystem.ListAsync("",200,null)).Entries).CreatedAt;await Task.Delay(30);var mode=File.GetUnixFileMode(path);File.SetUnixFileMode(path,mode^UnixFileMode.OtherRead);var after=Assert.Single((await fileSystem.ListAsync("",200,null)).Entries).CreatedAt;Assert.Equal(before,after);
     }
 
-    [Fact] public void LinuxImplementation_DoesNotDependOnProcFdMagicLinks()=>Assert.DoesNotContain("/proc/self/fd",File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../webassist/src/WebAssistant/FileSystem/LinuxRootedFileSystem.cs"))),StringComparison.Ordinal);
+    [Fact]
+    public void LinuxImplementation_ProcFdOnlyForOwnUnnamedPublication()
+    {
+        var code = File.ReadAllText(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+            "../../../../../webassist/src/WebAssistant/FileSystem/LinuxRootedFileSystem.cs")));
+        // Сохраняем запрет для listing и всех пользовательских путей.
+        // Единственное исключение — ссылка на собственный живой fd.
+        const string allowed = "$\"/proc/self/fd/{GetFd(handle)}\"";
+        Assert.Contains(allowed, code, StringComparison.Ordinal);
+        Assert.DoesNotContain("/proc/self/fd", code.Replace(allowed, "", StringComparison.Ordinal),
+            StringComparison.Ordinal);
+        Assert.Equal(3, code.Split("OwnPublicationFdPath(", StringSplitOptions.None).Length - 1);
+        Assert.Contains("Open(OwnPublicationFdPath(writer), O_PATH | O_CLOEXEC)", code);
+        Assert.Contains("LinkAt(AT_FDCWD, OwnPublicationFdPath(inode)", code);
+        Assert.Contains("RESOLVE_NO_MAGICLINKS |", code);
+    }
 
     [Fact]
     public async Task LinuxRootedFileSystem_SymlinkParentAndFinalObjectAreRejected()
