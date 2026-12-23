@@ -27,6 +27,11 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
     private const int AT_REMOVEDIR = 0x200;
     private const int AT_EMPTY_PATH = 0x1000;
     private const uint STATX_TYPE = 0x001;
+    private const uint STATX_MODE = 0x002;
+    private const uint STATX_UID = 0x008;
+    private const uint STATX_GID = 0x010;
+    private const uint STATX_INO = 0x100;
+    private const uint PublicationStatMask = STATX_MODE | STATX_UID | STATX_GID | STATX_INO;
     private const uint STATX_NLINK = 0x004;
     private const uint STATX_MTIME = 0x040;
     private const uint STATX_CTIME = 0x080;
@@ -64,6 +69,19 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
     private const int ENOSYS = 38;
     private const int ENOTEMPTY = 39;
     private const int ELOOP = 40;
+    private const int ENODATA = 61;
+    private const uint ExchangeFileMode = 0x1B4; // 0664
+    private const uint ExchangeDirectoryMode = 0x1FF; // 0777
+    private const uint PrivateDirectoryMode = 0x1C0; // 0700
+    private const uint SetGid = 0x400;
+    private const string DefaultAclName = "system.posix_acl_default";
+
+    // POSIX ACL xattr v2, base entries u::rwx,g::rwx,o::rwx only.
+    // Applied exclusively to a new private staging directory when the
+    // destination parent has no default ACL. Kernel creation then ignores
+    // the process umask without changing it or losing native setgid inheritance.
+    private static readonly byte[] PrivateCreationAcl = Convert.FromHexString(
+        "0200000001000700FFFFFFFF04000700FFFFFFFF20000700FFFFFFFF");
 
     private const long SYS_openat2 = 437;
     private const string InternalPrefix = ".webassistant-";
@@ -140,11 +158,48 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         var parsed = FileSystemPathPolicy.Parse(relativePath, allowRoot: false);
         using var parent = OpenParent(parsed, out var name);
 
-        if (MkdirAt(GetFd(parent), name, 0x1F8) != 0)
+        using var stage = CreatePublicationStage(parent);
+        const string payload = "directory";
+        var created = false;
+        var committed = false;
+        try
         {
-            throw MapMutationError(
-                Marshal.GetLastPInvokeError(),
-                "Не удалось создать каталог.");
+            if (MkdirAt(stage.Fd, payload, ExchangeDirectoryMode) != 0)
+            {
+                throw MapMutationError(Marshal.GetLastPInvokeError(), "Не удалось создать каталог.");
+            }
+
+            created = true;
+            if (stage.UsesPrivateCreationAcl)
+            {
+                // A synthetic *default* ACL must never follow the directory
+                // into a parent that did not have such a policy.
+                var fd = OpenAt2(stage.Fd, payload,
+                    O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, SecureResolveFlags);
+                if (fd < 0)
+                {
+                    throw MapOpenError(Marshal.GetLastPInvokeError(), "Не удалось открыть новый каталог.");
+                }
+
+                using var handle = Own(fd);
+                if (RemoveXattr(fd, DefaultAclName) != 0)
+                {
+                    throw MapMutationError(Marshal.GetLastPInvokeError(), "Не удалось удалить временный ACL.");
+                }
+
+                EnsurePublicationMode(ReadStat(handle), ExchangeDirectoryMode | stage.InheritedSetGid);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            PublishStageEntry(stage.Fd, payload, parent, name);
+            committed = true;
+        }
+        finally
+        {
+            if (created && !committed)
+            {
+                _ = UnlinkAt(stage.Fd, payload, AT_REMOVEDIR);
+            }
         }
 
         return ValueTask.CompletedTask;
@@ -253,19 +308,19 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
         FileSystemPathPolicy.EnsureFileTypeAllowed(destination.Segments[^1]);
 
         using var destinationParent = OpenParent(destination, out var destinationName);
-        using var stagingDirectory = OpenStagingDirectory();
-        var stagingName = FileSystemInternalNames.CreateStagingFileName();
+        using var stage = CreatePublicationStage(destinationParent);
+        const string stagingName = "payload";
         var stagingCreated = false;
         var committed = false;
 
         try
         {
             var descriptor = OpenAt2(
-                GetFd(stagingDirectory),
+                stage.Fd,
                 stagingName,
                 O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
                 SecureResolveFlags,
-                mode: 0x180);
+                mode: ExchangeFileMode);
             if (descriptor < 0)
             {
                 throw MapMutationError(
@@ -274,8 +329,14 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
             }
 
             stagingCreated = true;
+            using var handle = Own(descriptor);
+            if (stage.UsesPrivateCreationAcl)
+            {
+                EnsurePublicationMode(ReadStat(handle), ExchangeFileMode);
+            }
+
             using (var stagingStream = new FileStream(
-                Own(descriptor),
+                handle,
                 FileAccess.Write,
                 bufferSize: StreamBufferSize,
                 isAsync: false))
@@ -305,25 +366,14 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (RenameAt2(
-                    GetFd(stagingDirectory),
-                    stagingName,
-                    GetFd(destinationParent),
-                    destinationName,
-                    RENAME_NOREPLACE) != 0)
-            {
-                throw MapRenameError(
-                    Marshal.GetLastPInvokeError(),
-                    "Не удалось опубликовать staging-файл.");
-            }
-
+            PublishStageEntry(stage.Fd, stagingName, destinationParent, destinationName);
             committed = true;
         }
         finally
         {
             if (stagingCreated && !committed)
             {
-                _ = UnlinkAt(GetFd(stagingDirectory), stagingName, 0);
+                _ = UnlinkAt(stage.Fd, stagingName, 0);
             }
         }
     }
@@ -539,6 +589,205 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
 
         disposed = true;
         rootHandle.Dispose();
+    }
+
+    // New private staging is local to the destination parent, not the
+    // configured root: the kernel inherits the correct default ACL and gid.
+    // Each operation owns its own random container, including during upload.
+    private static PublicationStage CreatePublicationStage(SafeFileHandle parent)
+    {
+        var parentStat = ReadStat(parent);
+        EnsurePublicationMetadata(parentStat);
+        var parentAcl = ReadDefaultAcl(parent);
+        var stageName = InternalPrefix + "publication-" + Guid.NewGuid().ToString("N");
+        if (MkdirAt(GetFd(parent), stageName, PrivateDirectoryMode) != 0)
+        {
+            throw MapMutationError(Marshal.GetLastPInvokeError(), "Не удалось создать приватный staging.");
+        }
+
+        var descriptor = OpenAt2(GetFd(parent), stageName,
+            O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, SecureResolveFlags);
+        if (descriptor < 0)
+        {
+            // The name may have been replaced, or the inherited ACL may
+            // deny access. Do not remove an unverified pathname.
+            throw MapOpenError(Marshal.GetLastPInvokeError(), "Не удалось открыть приватный staging.");
+        }
+
+        var handle = Own(descriptor);
+        PublicationStage? stage = null;
+        try
+        {
+            var stat = ReadStat(handle);
+            EnsurePublicationMetadata(stat);
+            var inheritedSetGid = (uint)parentStat.StMode & SetGid;
+            if (stat.StUid != GetEffectiveUid() ||
+                (stat.StMode & 0xFFF) != (PrivateDirectoryMode | inheritedSetGid) ||
+                (inheritedSetGid != 0 && stat.StGid != parentStat.StGid))
+            {
+                throw new FileSystemOperationException(FileSystemErrorCodes.FileSystemUnavailable,
+                    "Нативная политика не позволяет безопасно создать приватный staging.");
+            }
+
+            stage = new PublicationStage(parent, handle, stageName, stat,
+                parentAcl is null, inheritedSetGid);
+            var stageAcl = ReadDefaultAcl(handle);
+            if (!(parentAcl is null ? stageAcl is null : stageAcl is not null && parentAcl.AsSpan().SequenceEqual(stageAcl)))
+            {
+                throw new FileSystemOperationException(FileSystemErrorCodes.FileSystemUnavailable,
+                    "ACL каталога назначения изменился или не унаследован.");
+            }
+
+            if (stage.UsesPrivateCreationAcl)
+            {
+                stage.PreparePrivateCreationAcl();
+            }
+
+            return stage;
+        }
+        catch
+        {
+            if (stage is not null)
+            {
+                stage.Dispose();
+            }
+            else
+            {
+                handle.Dispose();
+            }
+
+            throw;
+        }
+    }
+
+    private static byte[]? ReadDefaultAcl(SafeFileHandle directory)
+    {
+        var fd = GetFd(directory);
+        var size = GetXattr(fd, DefaultAclName, null, 0);
+        if (size < 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno == ENODATA) return null;
+            // Do not guess whether a filesystem without POSIX ACL support
+            // implements another permission policy.
+            throw MapMutationError(errno, "Не удалось определить default POSIX ACL.");
+        }
+
+        if (size == 0 || size > 65536)
+        {
+            throw new FileSystemOperationException(FileSystemErrorCodes.FileSystemUnavailable,
+                "Недопустимый размер POSIX ACL.");
+        }
+
+        var acl = new byte[checked((int)size)];
+        var actualSize = GetXattr(fd, DefaultAclName, acl, (nuint)acl.Length);
+        if (actualSize != size)
+        {
+            throw new FileSystemOperationException(FileSystemErrorCodes.FileSystemUnavailable,
+                "Не удалось получить неизменный default POSIX ACL.");
+        }
+
+        return acl;
+    }
+
+    private static void EnsurePublicationMetadata(LinuxStatX stat)
+    {
+        if ((stat.Mask & PublicationStatMask) != PublicationStatMask)
+        {
+            throw new FileSystemOperationException(FileSystemErrorCodes.FileSystemUnavailable,
+                "Ядро не предоставило метаданные безопасной публикации.");
+        }
+    }
+
+    private static void EnsurePublicationMode(LinuxStatX stat, uint expected)
+    {
+        EnsurePublicationMetadata(stat);
+        if ((stat.StMode & 0xFFF) != expected || stat.StUid != GetEffectiveUid())
+        {
+            throw new FileSystemOperationException(FileSystemErrorCodes.FileSystemUnavailable,
+                "Файловая система не обеспечила требуемые права нового объекта.");
+        }
+    }
+
+    private static void PublishStageEntry(int stagingFd, string payload, SafeFileHandle parent, string name)
+    {
+        if (RenameAt2(stagingFd, payload, GetFd(parent), name, RENAME_NOREPLACE) != 0)
+        {
+            throw MapRenameError(Marshal.GetLastPInvokeError(), "Не удалось атомарно опубликовать объект.");
+        }
+    }
+
+    private sealed class PublicationStage(
+        SafeFileHandle parent, SafeFileHandle handle, string name,
+        LinuxStatX identity, bool usesPrivateCreationAcl, uint inheritedSetGid) : IDisposable
+    {
+        private SafeFileHandle? creationHandle;
+        private string? creationName;
+        internal int Fd => GetFd(creationHandle ?? handle);
+        internal bool UsesPrivateCreationAcl => usesPrivateCreationAcl;
+        internal uint InheritedSetGid => inheritedSetGid;
+
+        internal void PreparePrivateCreationAcl()
+        {
+            // The outer name lies in a shared parent and can be renamed by
+            // another local writer. Never modify its ACL, even after checking
+            // ownership: create a new child inside the verified private fd.
+            var outerFd = GetFd(handle);
+            var childName = "policy-" + Guid.NewGuid().ToString("N");
+            if (MkdirAt(outerFd, childName, PrivateDirectoryMode) != 0)
+            {
+                throw MapMutationError(Marshal.GetLastPInvokeError(), "Не удалось создать приватный ACL staging.");
+            }
+
+            creationName = childName;
+            var fd = OpenAt2(outerFd, childName,
+                O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, SecureResolveFlags);
+            if (fd < 0)
+            {
+                throw MapOpenError(Marshal.GetLastPInvokeError(), "Не удалось открыть приватный ACL staging.");
+            }
+
+            creationHandle = Own(fd);
+            EnsurePublicationMode(ReadStat(creationHandle), PrivateDirectoryMode | inheritedSetGid);
+            if (SetXattr(fd, DefaultAclName, PrivateCreationAcl, (nuint)PrivateCreationAcl.Length, 0) != 0)
+            {
+                throw MapMutationError(Marshal.GetLastPInvokeError(), "Не удалось установить приватный ACL создания.");
+            }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                creationHandle?.Dispose();
+                if (creationName is not null)
+                {
+                    _ = UnlinkAt(GetFd(handle), creationName, AT_REMOVEDIR);
+                }
+
+                // Best-effort removal of our empty named container only.
+                // Never recurse, follow links or remove a known replacement.
+                if (ReadMetadataAt(GetFd(parent), name, out var current, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    (current.Mask & PublicationStatMask) == PublicationStatMask &&
+                    current.StInode == identity.StInode &&
+                    current.DevMajor == identity.DevMajor &&
+                    current.DevMinor == identity.DevMinor &&
+                    current.StUid == identity.StUid &&
+                    (current.StMode & S_IFMT) == S_IFDIR)
+                {
+                    _ = UnlinkAt(GetFd(parent), name, AT_REMOVEDIR);
+                }
+            }
+            catch (FileSystemOperationException)
+            {
+                // An administrator/external writer can move or remove the
+                // container. A cleanup failure must not undo publication.
+            }
+            finally
+            {
+                handle.Dispose();
+            }
+        }
     }
 
     private void EnsureStagingDirectory()
@@ -1190,11 +1439,16 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
     {
         [FieldOffset(0)] internal uint Mask;
         [FieldOffset(16)] internal uint StNlink;
+        [FieldOffset(20)] internal uint StUid;
+        [FieldOffset(24)] internal uint StGid;
         [FieldOffset(28)] internal ushort StMode;
+        [FieldOffset(32)] internal ulong StInode;
         [FieldOffset(40)] internal ulong Size;
         [FieldOffset(80)] internal LinuxStatXTimestamp Birth;
         [FieldOffset(96)] internal LinuxStatXTimestamp StCtim;
         [FieldOffset(112)] internal LinuxStatXTimestamp StMtim;
+        [FieldOffset(136)] internal uint DevMajor;
+        [FieldOffset(140)] internal uint DevMinor;
 
         internal bool HasRequiredMetadata =>
             (Mask & RequiredStatXMask) == RequiredStatXMask &&
@@ -1219,6 +1473,18 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
 
     [DllImport("libc", EntryPoint = "getpid")]
     private static extern int GetPid();
+
+    [DllImport("libc", EntryPoint = "geteuid")]
+    private static extern uint GetEffectiveUid();
+
+    [DllImport("libc", SetLastError = true, EntryPoint = "fgetxattr")]
+    private static extern nint GetXattr(int fd, string name, [Out] byte[]? value, nuint size);
+
+    [DllImport("libc", SetLastError = true, EntryPoint = "fsetxattr")]
+    private static extern int SetXattr(int fd, string name, byte[] value, nuint size, int flags);
+
+    [DllImport("libc", SetLastError = true, EntryPoint = "fremovexattr")]
+    private static extern int RemoveXattr(int fd, string name);
 
     [DllImport("libc", SetLastError = true, EntryPoint = "dup")]
     private static extern int Dup(int oldFd);
@@ -1250,7 +1516,7 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
     // AT_EMPTY_PATH проверяет именно открытый fd, а не pathname.
     private static int ReadMetadataAt(int directoryFd, string path, out LinuxStatX stat, int flags)
     {
-        var result = StatX(directoryFd, path, flags, RequiredStatXMask | STATX_BTIME, out stat);
+        var result = StatX(directoryFd, path, flags, RequiredStatXMask | STATX_BTIME | PublicationStatMask, out stat);
         if (result == 0 && !stat.HasRequiredMetadata)
         {
             throw new FileSystemOperationException(

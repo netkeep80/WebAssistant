@@ -31,8 +31,20 @@ public sealed class FilePublicationTests : IDisposable
         await source.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(File.Exists(Path.Combine(root, "incoming", "payload.bin")));
 
+        // Any physical staging container inside the writable exchange directory
+        // must deny traversal to all other users throughout streaming.
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")))
+            {
+                Assert.True(Directory.Exists(entry));
+                Assert.Equal((UnixFileMode)0x1C0, File.GetUnixFileMode(entry) & (UnixFileMode)0x1FF);
+            }
+        }
+
         source.Release();
         await publication;
+        Assert.Single(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
 
         Assert.Equal(
             "complete-payload"u8.ToArray(),
@@ -52,6 +64,7 @@ public sealed class FilePublicationTests : IDisposable
 
         Assert.Equal(FileSystemErrorCodes.DestinationExists, error.Code);
         Assert.Equal("ORIGINAL", await File.ReadAllTextAsync(destination));
+        Assert.Single(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
     }
 
     [Fact]
@@ -73,6 +86,7 @@ public sealed class FilePublicationTests : IDisposable
             await publication);
 
         Assert.False(File.Exists(Path.Combine(root, "incoming", "cancelled.bin")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
         var stagingDirectory = Path.Combine(
             root,
             FileSystemInternalNames.StagingDirectory);
@@ -100,6 +114,7 @@ public sealed class FilePublicationTests : IDisposable
 
         var content = await File.ReadAllTextAsync(Path.Combine(root, "incoming", "race.bin"));
         Assert.Contains(content, new[] { "FIRST", "SECOND" });
+        Assert.Single(Directory.EnumerateFileSystemEntries(Path.Combine(root, "incoming")));
     }
 
     [Fact]
