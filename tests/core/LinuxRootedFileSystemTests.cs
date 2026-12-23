@@ -117,11 +117,13 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
         await fileSystem.CreateDirectoryAsync("exchange");
         var exchange = Path.Combine(root, "exchange");
         Assert.Equal(directoryMode, File.GetUnixFileMode(exchange));
+        AssertNoAcl(exchange, "system.posix_acl_default");
 
         using var source = new MemoryStream("payload"u8.ToArray());
         await fileSystem.PublishNewFileAsync("exchange/a.bin", source);
         var published = Path.Combine(exchange, "a.bin");
         Assert.Equal(fileMode, File.GetUnixFileMode(published));
+        AssertNoAcl(published, "system.posix_acl_access");
         Assert.Equal("payload", await File.ReadAllTextAsync(published));
         Assert.Equal(rootMode, File.GetUnixFileMode(root));
         Assert.Single(Directory.EnumerateFileSystemEntries(exchange));
@@ -133,6 +135,13 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
         await fileSystem.DeleteFileAsync("exchange/b.bin");
         await fileSystem.DeleteEmptyDirectoryAsync("exchange");
         Assert.False(Directory.Exists(exchange));
+
+        var inherited = Path.Combine(root, "inherited");
+        Directory.CreateDirectory(inherited);
+        File.SetUnixFileMode(inherited, (UnixFileMode)0x5F8); // setgid, no default ACL
+        await fileSystem.CreateDirectoryAsync("inherited/child");
+        Assert.Equal((UnixFileMode)0x5FF, File.GetUnixFileMode(Path.Combine(inherited, "child"))); // 2777
+        AssertNoAcl(Path.Combine(inherited, "child"), "system.posix_acl_default");
     }
 
     [Fact]
@@ -180,6 +189,14 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
         Assert.Equal(acl, ReadAcl(waDir, "system.posix_acl_default"));
         Assert.Equal(acl, ReadAcl(exchange, "system.posix_acl_default"));
         Assert.Equal(4, Directory.EnumerateFileSystemEntries(exchange).Count());
+    }
+
+    private static void AssertNoAcl(string path, string name)
+    {
+        var size = GetXattr(path, name, new byte[1], 0);
+        var errno = Marshal.GetLastPInvokeError();
+        Assert.Equal((nint)(-1), size);
+        Assert.Equal(61, errno); // ENODATA: no synthetic ACL remains.
     }
 
     private static byte[] ReadAcl(string path, string name)
