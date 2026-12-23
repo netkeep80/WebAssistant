@@ -103,6 +103,99 @@ public sealed class LinuxRootedFileSystemTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(root, "incoming")));
     }
 
+
+    [Fact]
+    public async Task LinuxPublication_OrdinaryExchangeModesAndNoPrivateResidue()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const UnixFileMode fileMode = (UnixFileMode)0x1B4; // 0664
+        const UnixFileMode directoryMode = (UnixFileMode)0x1FF; // 0777
+        const UnixFileMode rootMode = (UnixFileMode)0x1F8; // 0770
+        File.SetUnixFileMode(root, rootMode);
+        using var fileSystem = new LinuxRootedFileSystem(root);
+
+        await fileSystem.CreateDirectoryAsync("exchange");
+        var exchange = Path.Combine(root, "exchange");
+        Assert.Equal(directoryMode, File.GetUnixFileMode(exchange));
+
+        using var source = new MemoryStream("payload"u8.ToArray());
+        await fileSystem.PublishNewFileAsync("exchange/a.bin", source);
+        var published = Path.Combine(exchange, "a.bin");
+        Assert.Equal(fileMode, File.GetUnixFileMode(published));
+        Assert.Equal("payload", await File.ReadAllTextAsync(published));
+        Assert.Equal(rootMode, File.GetUnixFileMode(root));
+        Assert.Single(Directory.EnumerateFileSystemEntries(exchange));
+
+        // Move neither re-chmods nor changes the content of existing files.
+        File.SetUnixFileMode(published, (UnixFileMode)0x180); // 0600
+        await fileSystem.MoveNoReplaceAsync("exchange/a.bin", "exchange/b.bin", RootedEntryKind.File);
+        Assert.Equal((UnixFileMode)0x180, File.GetUnixFileMode(Path.Combine(exchange, "b.bin")));
+        await fileSystem.DeleteFileAsync("exchange/b.bin");
+        await fileSystem.DeleteEmptyDirectoryAsync("exchange");
+        Assert.False(Directory.Exists(exchange));
+    }
+
+    [Fact]
+    public async Task LinuxPublication_InheritsDestinationDefaultAclAndSetgid()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var exchange = Path.Combine(root, "exchange");
+        Directory.CreateDirectory(exchange);
+        File.SetUnixFileMode(exchange, (UnixFileMode)0x5F8); // 2770
+        // POSIX ACL xattr v2: owner=rwx, group=r-x, mask=r-x, other=---.
+        // Include a named user to check that ACL data, not only mode, is inherited.
+        var acl = Convert.FromHexString(
+            "02000000" +
+            "01000700FFFFFFFF" +
+            "0200050039300000" +
+            "04000500FFFFFFFF" +
+            "10000500FFFFFFFF" +
+            "20000000FFFFFFFF");
+        Assert.Equal(0, SetXattr(exchange, "system.posix_acl_default", acl, (nuint)acl.Length, 0));
+        using var fileSystem = new LinuxRootedFileSystem(root);
+
+        // Independent native reference creations in the same actual parent.
+        var nativeFile = Path.Combine(exchange, "native.bin");
+        using (var stream = new FileStream(nativeFile, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            UnixCreateMode = (UnixFileMode)0x1B4
+        })) { }
+        var nativeDir = Path.Combine(exchange, "native-dir");
+        Directory.CreateDirectory(nativeDir, (UnixFileMode)0x1FF);
+
+        using var source = new MemoryStream("payload"u8.ToArray());
+        await fileSystem.PublishNewFileAsync("exchange/wa.bin", source);
+        await fileSystem.CreateDirectoryAsync("exchange/wa-dir");
+
+        var waFile = Path.Combine(exchange, "wa.bin");
+        var waDir = Path.Combine(exchange, "wa-dir");
+        Assert.Equal((UnixFileMode)0x1A0, File.GetUnixFileMode(nativeFile)); // 0640
+        Assert.Equal((UnixFileMode)0x5E8, File.GetUnixFileMode(nativeDir)); // 2750
+        Assert.Equal(File.GetUnixFileMode(nativeFile), File.GetUnixFileMode(waFile));
+        Assert.Equal(File.GetUnixFileMode(nativeDir), File.GetUnixFileMode(waDir));
+        Assert.Equal(ReadAcl(nativeFile, "system.posix_acl_access"), ReadAcl(waFile, "system.posix_acl_access"));
+        Assert.Equal(ReadAcl(nativeDir, "system.posix_acl_access"), ReadAcl(waDir, "system.posix_acl_access"));
+        Assert.Equal(acl, ReadAcl(waDir, "system.posix_acl_default"));
+        Assert.Equal(acl, ReadAcl(exchange, "system.posix_acl_default"));
+        Assert.Equal(4, Directory.EnumerateFileSystemEntries(exchange).Count());
+    }
+
+    private static byte[] ReadAcl(string path, string name)
+    {
+        var buffer = new byte[4096];
+        var size = GetXattr(path, name, buffer, (nuint)buffer.Length);
+        Assert.True(size > 0, $"getxattr failed: {Marshal.GetLastPInvokeError()}");
+        return buffer[..checked((int)size)];
+    }
+
+    [DllImport("libc", EntryPoint = "setxattr", SetLastError = true)]
+    private static extern int SetXattr(string path, string name, byte[] value, nuint size, int flags);
+
+    [DllImport("libc", EntryPoint = "getxattr", SetLastError = true)]
+    private static extern nint GetXattr(string path, string name, byte[] value, nuint size);
+
     [Fact]
     public async Task LinuxRootedFileSystem_StableReadRejectsExistingWriter()
     {
