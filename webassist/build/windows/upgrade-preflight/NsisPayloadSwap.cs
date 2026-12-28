@@ -12,20 +12,49 @@ internal static class NsisPayloadSwap
         Directory.Move(staged, root);
     }
 
+    internal enum Phase { BeforeOrRestored, OldMoved, NewActive }
+
+    internal static Phase GetPhase(string root, string staged, string previous) =>
+        (Directory.Exists(root), Directory.Exists(staged), Directory.Exists(previous)) switch
+        {
+            (true, true, false) => Phase.BeforeOrRestored,
+            (false, true, true) => Phase.OldMoved,
+            (true, false, true) => Phase.NewActive,
+            _ => throw new UpgradePreflightException("Неоднозначное состояние программных каталогов.")
+        };
+
     internal static void Restore(string root, string staged, string previous)
     {
-        if (Directory.Exists(previous))
+        var phase = GetPhase(root, staged, previous); // validate before either rename
+        if (phase == Phase.NewActive) Directory.Move(root, staged);
+        if (phase != Phase.BeforeOrRestored) Directory.Move(previous, root);
+    }
+
+    // Called only for an ordinary, ACL-checked work tree. The v2 marker is an
+    // empty directory created atomically, so it cannot contain a partial write.
+    internal const string LegacyMarker = ".nsis-work";
+    internal const string Marker = ".nsis-work-v2";
+    internal const string LegacyMarkerText = "WebAssistant.NSIS.Update.v1";
+    internal enum WorkIdentity { Empty, Identified, InterruptedLegacyMarker, Unknown }
+    internal static WorkIdentity IdentifyWork(string work)
+    {
+        var entries = Directory.GetFileSystemEntries(work);
+        if (entries.Length == 0) return WorkIdentity.Empty;
+        var legacy = Path.Combine(work, LegacyMarker);
+        var marker = Path.Combine(work, Marker);
+        if (Directory.Exists(marker) && !Directory.EnumerateFileSystemEntries(marker).Any() &&
+            !File.Exists(legacy) && !Directory.Exists(legacy))
+            return WorkIdentity.Identified;
+        if (File.Exists(legacy) && !File.Exists(marker) && !Directory.Exists(marker) &&
+            new FileInfo(legacy).Length <= LegacyMarkerText.Length)
         {
-            if (Directory.Exists(root))
-            {
-                if (Directory.Exists(staged))
-                    throw new UpgradePreflightException("Неоднозначное состояние программных каталогов.");
-                Directory.Move(root, staged);
-            }
-            Directory.Move(previous, root);
+            var bytes = File.ReadAllBytes(legacy);
+            var expected = System.Text.Encoding.ASCII.GetBytes(LegacyMarkerText);
+            if (bytes.SequenceEqual(expected)) return WorkIdentity.Identified;
+            if (entries.Length == 1 && bytes.SequenceEqual(expected.Take(bytes.Length)))
+                return WorkIdentity.InterruptedLegacyMarker;
         }
-        if (!Directory.Exists(root) || !Directory.Exists(staged))
-            throw new UpgradePreflightException("Не удалось определить прежний комплект.");
+        return WorkIdentity.Unknown;
     }
     // Only the exact bytes named by the trusted old inventory are disposable.
     internal static void PruneUnchanged(string directory, IReadOnlyDictionary<string, string> inventory)

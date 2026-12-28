@@ -86,10 +86,101 @@ public sealed class NsisUpgradeTests : IDisposable
         File.SetLastWriteTimeUtc(source, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         File.SetLastWriteTimeUtc(destination, new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var before = File.GetLastWriteTimeUtc(destination);
-        // RED: the current recovery calls PublishFile even if the old example is already present.
-        var publish = typeof(NsisUpgrade).GetMethod("PublishFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        publish.Invoke(null, new object[] { source, destination, true });
+        // Pure filesystem operation; NSIS entrypoints themselves remain Windows-only.
+#pragma warning disable CA1416
+        using var sharedRead = File.Open(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
+        NsisUpgrade.PublishFile(source, destination, replace: true);
         Assert.Equal(before, File.GetLastWriteTimeUtc(destination));
+        Assert.False(File.Exists(destination + ".nsis-update.tmp"));
+#pragma warning restore CA1416
+    }
+
+    [Theory]
+    [InlineData(0, (int)NsisPayloadSwap.WorkIdentity.Empty)]
+    [InlineData(1, (int)NsisPayloadSwap.WorkIdentity.InterruptedLegacyMarker)]
+    [InlineData(2, (int)NsisPayloadSwap.WorkIdentity.Identified)]
+    [InlineData(3, (int)NsisPayloadSwap.WorkIdentity.Identified)]
+    [InlineData(4, (int)NsisPayloadSwap.WorkIdentity.Unknown)]
+    [InlineData(5, (int)NsisPayloadSwap.WorkIdentity.Unknown)]
+    [InlineData(6, (int)NsisPayloadSwap.WorkIdentity.Unknown)]
+    [InlineData(7, (int)NsisPayloadSwap.WorkIdentity.Unknown)]
+    public void WorkIdentityDoesNotTreatPartialOrUnknownDataAsOwned(int fixture, int expected)
+    {
+        Directory.CreateDirectory(sandbox);
+        var legacy = Path.Combine(sandbox, NsisPayloadSwap.LegacyMarker);
+        var marker = Path.Combine(sandbox, NsisPayloadSwap.Marker);
+        if (fixture is 1 or 5) File.WriteAllText(legacy, "WebAssistant.NSIS.");
+        if (fixture is 2 or 6) File.WriteAllText(legacy, NsisPayloadSwap.LegacyMarkerText);
+        if (fixture is 3 or 6 or 7) Directory.CreateDirectory(marker);
+        if (fixture is 4 or 5) File.WriteAllText(Path.Combine(sandbox, "unknown"), "do not delete");
+        if (fixture == 7) File.WriteAllText(Path.Combine(marker, "foreign"), "do not delete");
+        Assert.Equal((NsisPayloadSwap.WorkIdentity)expected, NsisPayloadSwap.IdentifyWork(sandbox));
+    }
+
+    private static string[] ValidJournal() =>
+        ["0.3.122", "old display", "old publisher", "old SCM", "description", "1", "0",
+         "0.3.123", new string('a', 64), new string('b', 64)];
+
+    [Fact]
+    public void JournalRoundTripsExactV122Fields()
+    {
+        var fields = ValidJournal();
+        var parsed = NsisUpgradeJournal.Parse(fields);
+        Assert.Equal("0.3.122", parsed.PreviousVersion);
+        Assert.True(parsed.WasRunning);
+        Assert.False(parsed.HadExample);
+        Assert.Equal(fields, parsed.ToFields());
+        fields[8] = ""; // 0.3.121 has no trusted inventory
+        Assert.Equal(fields, NsisUpgradeJournal.Parse(fields).ToFields());
+    }
+
+    [Theory]
+    [InlineData(0, "bad")]
+    [InlineData(5, "2")]
+    [InlineData(6, "")]
+    [InlineData(7, "0.3.121")]
+    [InlineData(8, "bad hash")]
+    [InlineData(9, "")]
+    public void InvalidJournalIsRejected(int index, string replacement)
+    {
+        var fields = ValidJournal();
+        fields[index] = replacement;
+        Assert.Throws<UpgradePreflightException>(() => NsisUpgradeJournal.Parse(fields));
+    }
+
+    [Fact]
+    public void IncompleteOrMalformedJournalIsRejected()
+    {
+        Assert.Throws<UpgradePreflightException>(() => NsisUpgradeJournal.Parse(ValidJournal()[..9]));
+        Directory.CreateDirectory(sandbox);
+        var path = Path.Combine(sandbox, "journal");
+        File.WriteAllText(path, "!not base64!");
+        Assert.Throws<UpgradePreflightException>(() => NsisUpgradeJournal.Read(path));
+        File.WriteAllLines(path, ValidJournal().Select(value =>
+            Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(value))));
+        Assert.Equal(ValidJournal(), NsisUpgradeJournal.Read(path).ToFields());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AncillaryFailuresDoNotSuppressRestoringOriginalServiceState(bool wasRunning)
+    {
+        var stages = new List<string>();
+        var serviceRestored = false;
+        var error = await Assert.ThrowsAsync<AggregateException>(() => NsisRecoverySteps.CompleteAsync(
+            () => { },
+            () => throw new IOException("example locked"),
+            () => throw new InvalidOperationException("SCM metadata refused"),
+            () => { },
+            () => { serviceRestored = true; stages.Add(wasRunning ? "running" : "stopped"); return Task.CompletedTask; },
+            stages.Add));
+        Assert.True(serviceRestored);
+        Assert.Contains("example locked", error.Message);
+        Assert.Contains("SCM metadata refused", error.Message);
+        Assert.Contains("rollback-registration-pass", stages);
+        Assert.Contains("rollback-service-pass", stages);
+        Assert.Contains(wasRunning ? "running" : "stopped", stages);
     }
 
     [Fact]

@@ -282,10 +282,8 @@ Section "WebAssistant"
     ; до остановки службы, выполняет замену и восстановление.
     StrCpy $FailureReason "Ошибка обновления. См. WebAssistant-UpgradePreflight.log в TEMP и $INSTDIR.nsis-update."
     !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-    ClearErrors
-    SetOutPath "$INSTDIR.nsis-update"
-    File /oname=.nsis-work "upgrade-work-marker.txt"
-    IfErrors failed
+    ; Пустой каталог-маркер создаётся атомарно: нет частично записанного файла.
+    !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update\.nsis-work-v2" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
     !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update\payload" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
     ClearErrors
     SetOutPath "$INSTDIR.nsis-update\payload"
@@ -394,7 +392,7 @@ Section "WebAssistant"
   SetErrorLevel 0
   Goto done
 failed:
-  DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. При незавершённом обновлении повторите запуск установщика."
+  DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. При незавершённом обновлении сохраните журнал; повторите запуск после устранения причины. Не удаляйте рабочий каталог."
   SetErrorLevel 1
   ${If} $RemovalRequired == 1
     Call ShowRemovalRequired

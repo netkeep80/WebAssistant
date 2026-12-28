@@ -117,7 +117,6 @@ internal static class Program
             File.Copy(W("preflight/WebAssistant.UpgradePreflight.exe"), W("app/WebAssistant.UpgradePreflight.exe"));
 
             WriteInventory(W("app"), work);
-            File.WriteAllText(W("upgrade-work-marker.txt"), "WebAssistant.NSIS.Update.v1", Utf8);
             File.WriteAllLines(W("upgrade-metadata.txt"), new[] { name, description, company }
                 .Select(value => Convert.ToBase64String(Utf8.GetBytes(value))), Utf8);
             // Прямые инструкции, не повторно раскрываемые metadata defines.
