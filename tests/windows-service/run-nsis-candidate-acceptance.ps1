@@ -427,7 +427,7 @@ if ($PreviousArtifactPath) {
     $beforePid = (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
     $locked = [IO.File]::Open($example, 'Open', 'Read', 'Read')
     try { $lines = @(Invoke-RefusalEvidence) } finally { $locked.Dispose() }
-    Assert-AttemptStages $lines @('preflight version=') @(' begin ', ' activated ', ' start-attempt ')
+    Assert-AttemptStages $lines @('preflight version=', 'preflight-example-fail type=IOException ') @(' begin ', ' activated ', ' start-attempt ')
     Assert-Snapshot $before
     if ((Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId -ne $beforePid) { throw 'Служба остановлена при предсказуемом отказе example.' }
     Assert-RunningVersion $PreviousVersion

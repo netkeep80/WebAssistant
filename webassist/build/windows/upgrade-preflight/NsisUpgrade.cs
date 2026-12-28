@@ -166,9 +166,17 @@ internal sealed class NsisUpgrade
         {
             // Avoid stopping a healthy service for a predictable sharing failure.
             // A later lock is still possible; rollback independently restores the service.
-            if (Hash(Example) != Hash(seedExample))
-                using (File.Open(Example, FileMode.Open, FileAccess.Read, FileShare.None)) { }
-            File.Copy(Example, PreviousExample);
+            try
+            {
+                if (Hash(Example) != Hash(seedExample))
+                    using (File.Open(Example, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                File.Copy(Example, PreviousExample);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Trace($"preflight-example-fail type={error.GetType().Name} reason={error.Message}");
+                throw;
+            }
         }
         var journal = NsisUpgradeJournal.Parse([
             StringValue(arp, "DisplayVersion"), StringValue(arp, "DisplayName"), StringValue(arp, "Publisher"),
@@ -277,6 +285,8 @@ internal sealed class NsisUpgrade
                 Equal(InstalledVersion(), old.PreviousVersion) && !Exists(Previous),
                 "Не подтверждено завершённое восстановление.");
             CheckTree(root);
+            if (old.WasRunning || Exists(Path.Combine(root, "WebAssistant.exe")))
+                VerifyRootVersion(old.PreviousVersion);
             FinishRestored(old);
             return;
         }
