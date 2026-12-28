@@ -71,6 +71,7 @@ case "$project" in
         fi
         mkdir -p "$out/runtimes/win-x64/native"
         printf 'MZapp' > "$out/WebAssistant.exe"
+        printf 'MZworker' > "$out/NAPS2.Worker.exe"
         printf 'DLL' > "$out/runtimes/win-x64/native/dependency.dll"
         printf 'must not be installed in Program Files' > "$out/appsettings.json"
         printf 'old example' > "$out/appsettings.example.json"
@@ -123,8 +124,6 @@ grep -Fxq '    ${If} $2 <> ${KIND}' installer.nsi
 grep -Fq 'Установка не может начаться.$\r$\n$FailureReason' installer.nsi
 grep -Fq 'StrCpy $ProductDisplayName $R3' installer.nsi
 grep -Fq 'StrCpy $RemovalName $ProductDisplayName' installer.nsi
-grep -Fq 'ReadRegStr $0 HKLM "${ARP}" "DisplayName"' installer.nsi
-grep -Fq 'StrCpy $RemovalName $0' installer.nsi
 grep -Fq 'приложение «$RemovalName»' installer.nsi
 grep -Fq 'Открыть список установленных программ сейчас?' installer.nsi
 grep -Fq 'IfSilent done' installer.nsi
@@ -137,7 +136,6 @@ grep -Fq 'user32::AllowSetForegroundWindow(i r1)' installer.nsi
 [[ "$(sed -n '/^Function ShowRemovalRequired$/,/^FunctionEnd$/p' installer.nsi | grep -c 'AllowSetForegroundWindow')" == 1 ]]
 grep -Fq '/SD IDNO IDNO done' installer.nsi
 grep -Fq '${ElseIf} $0 != 1060' installer.nsi
-grep -Fq '${ElseIf} $0 == 1072' installer.nsi
 # The new action is only a Windows UI handoff, never automatic uninstall.
 ! grep -Eq '^[[:space:]]*(Exec|ExecWait|ExecShell)[[:space:]].*UninstallString' installer.nsi
 [[ "$(grep -c 'Call ShowRemovalRequired' installer.nsi)" == 2 ]]
@@ -148,7 +146,21 @@ grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"' instal
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"' installer.nsi
 grep -Fq 'SetOverwrite off' installer.nsi
 grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
-grep -Fq '!insertmacro CheckFreeInstallation' installer.nsi
+! grep -Fq 'CheckFreeInstallation' installer.nsi
+[[ "$(grep -c '!insertmacro CheckInstallation' installer.nsi)" == 3 ]]
+grep -Fq '!insertmacro RunNsisHelper --inspect-nsis' installer.nsi
+grep -Fq '!insertmacro RunNsisHelper --upgrade-nsis' installer.nsi
+grep -Fq 'StrCpy $RemovalRequired 1' installer.nsi
+[[ "$(grep -c 'StrCpy $RemovalRequired 1' installer.nsi)" == 1 ]]
+grep -Fq 'Global\WebAssistant.NSIS.Install' installer.nsi
+grep -Fq 'WriteUninstaller "$INSTDIR.nsis-update\payload\uninstall.exe"' installer.nsi
+grep -Fq 'NsisManagedInventory' installer.nsi
+test -s app/.nsis-managed-files
+while IFS=' ' read -r hash path; do
+    [[ "$(sha256sum "app/$path" | cut -d' ' -f1)" == "$hash" ]]
+done < app/.nsis-managed-files
+[[ "$(wc -l < app/.nsis-managed-files)" == 4 ]]
+test -s upgrade-metadata.txt
 grep -Fq '!insertmacro PrepareResidualRoot' installer.nsi
 grep -Fq -- '--prepare-nsis-install' installer.nsi
 grep -Fq 'GetTempFileName $R6 "$PROGRAMFILES64"' installer.nsi

@@ -70,13 +70,13 @@ internal static class NsisResidualInstall
         return codes.Any(code => Guid.TryParse(code, out var guid) && guid == Guid.Parse(BundleUpgradeCode));
     }
 
-    private static bool IsInstallRoot(string? path, string root) =>
+    internal static bool IsInstallRoot(string? path, string root) =>
         !string.IsNullOrWhiteSpace(path) &&
         string.Equals(path.Trim().Trim('"').TrimEnd('\\', '/'), root.TrimEnd('\\', '/'),
             StringComparison.OrdinalIgnoreCase);
 
     [SupportedOSPlatform("windows")]
-    private static void AssertNoProductProcesses(string root)
+    internal static void AssertNoProductProcesses(string root)
     {
         // Do not kill or run anything belonging to an old installation.
         // An unreadable identity is not evidence that the worker is unrelated.
@@ -156,6 +156,6 @@ internal static class NsisResidualInstall
     }
 
     [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern uint MsiEnumRelatedProductsW(string upgradeCode, uint reserved, uint index,
+    internal static extern uint MsiEnumRelatedProductsW(string upgradeCode, uint reserved, uint index,
         StringBuilder productCode);
 }

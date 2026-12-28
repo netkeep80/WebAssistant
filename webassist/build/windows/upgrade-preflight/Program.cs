@@ -14,6 +14,32 @@ internal static class Program
             return 1;
         }
 
+        if (args.Length == 2 && args[0] is "--inspect-nsis" or "--upgrade-nsis")
+        {
+            try
+            {
+                return await NsisUpgrade.RunAsync(args[0], args[1]);
+            }
+            catch (Exception exception)
+            {
+                var message = $"nsis-upgrade-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
+                Console.Error.WriteLine(message);
+                TryWriteDiagnostic(message);
+                try
+                {
+                    var reason = exception.Message.Contains("1072", StringComparison.Ordinal)
+                        ? "Удаление прежней службы ещё не завершено (SCM 1072). Закройте окно служб и повторите установку."
+                        : Sanitize(exception.Message);
+                    // Read only by the calling NSIS from its newly protected helper directory.
+                    using var output = new StreamWriter(new FileStream(Path.Combine(AppContext.BaseDirectory, "reason.txt"),
+                        FileMode.CreateNew, FileAccess.Write), System.Text.Encoding.Unicode);
+                    output.WriteLine(reason);
+                }
+                catch { /* diagnostic fallback is the existing TEMP log */ }
+                return 1;
+            }
+        }
+
         if (args.Length != 0 && args[0] == "--prepare-nsis-install")
         {
             if (args.Length != 1)
@@ -83,7 +109,7 @@ internal static class Program
         }
     }
 
-    private static void TryWriteDiagnostic(string message)
+    internal static void TryWriteDiagnostic(string message)
     {
         try
         {

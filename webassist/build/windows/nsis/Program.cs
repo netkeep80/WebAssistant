@@ -117,9 +117,13 @@ internal static class Program
             File.Copy(W("preflight/WebAssistant.UpgradePreflight.exe"), W("app/WebAssistant.UpgradePreflight.exe"));
 
             WriteInventory(W("app"), work);
+            File.WriteAllText(W("upgrade-work-marker.txt"), "WebAssistant.NSIS.Update.v1", Utf8);
+            File.WriteAllLines(W("upgrade-metadata.txt"), new[] { name, description, company }
+                .Select(value => Convert.ToBase64String(Utf8.GetBytes(value))), Utf8);
             // Прямые инструкции, не повторно раскрываемые metadata defines.
             void Write(string file, params string[] lines) => File.WriteAllText(W(file), string.Join("\n", lines) + "\n", Utf8);
             Write("metadata.nsh", $"!define WA_VERSION \"{version}\"", $"!define WA_ARTIFACT \"{artifact}\"",
+                $"!define WA_INVENTORY_SHA \"{Hash(W("app/.nsis-managed-files"))}\"",
                 $"Name \"{Literal(name, true)}\"", $"Caption \"{Literal(name, true)} — кандидат NSIS\"");
             Write("metadata-version.nsh", VersionKey("ProductName", name), VersionKey("FileDescription", description),
                 VersionKey("CompanyName", company), VersionKey("LegalCopyright", copyright));
@@ -176,6 +180,7 @@ internal static class Program
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var files = new List<string>();
+        var manifest = new List<string>();
         var checks = new List<string>();
         var removals = new List<string>();
         void Visit(string directory)
@@ -201,11 +206,15 @@ internal static class Program
                 }
                 else
                 {
+                    manifest.Add($"{Hash(entry)} {relative}");
                     files.Add($"  ClearErrors\n  Delete \"$INSTDIR\\{win}\"\n  IfErrors failed");
                 }
             }
         }
         Visit(app);
+        Require(!seen.Contains(".nsis-managed-files"), "Коллизия имени описи NSIS.");
+        File.WriteAllLines(Path.Combine(app, ".nsis-managed-files"), manifest, Utf8);
+        files.Add("  !insertmacro RemoveKnownFile \"$INSTDIR\\.nsis-managed-files\"");
         foreach (var (file, lines) in new[] { ("remove-files.nsh", files), ("check-dirs.nsh", checks), ("remove-dirs.nsh", removals) })
             File.WriteAllText(Path.Combine(work, file), string.Join("\n", lines) + "\n", Utf8);
     }
