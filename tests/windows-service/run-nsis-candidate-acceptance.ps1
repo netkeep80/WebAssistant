@@ -80,6 +80,7 @@ function Hash-File([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 function Invoke-ExactInstaller {
+    param([switch]$SkipServiceAcceptance)
     if ((Hash-File $artifact.FullName).ToLowerInvariant() -cne $sha) {
         throw 'EXE изменился после проверки.'
     }
@@ -99,7 +100,9 @@ function Invoke-ExactInstaller {
         $service.Description -cne $versionInfo.FileDescription) {
         throw 'Неверная идентичность SCM ImagePath/display name/description.'
     }
-    & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $ExpectedVersion
+    if (-not $SkipServiceAcceptance) {
+        & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $ExpectedVersion
+    }
 }
 function Invoke-CandidateUninstall {
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
@@ -164,8 +167,8 @@ function Invoke-RefusalEvidence {
     foreach ($line in $new) { Write-Host $line }
     return $new
 }
-function Assert-AttemptStages($Lines, [string[]]$Required, [string[]]$Forbidden = @()) {
-    $starts = @($Lines | Where-Object { $_ -match 'nsis-attempt id=[a-f0-9]{32} preflight version=' })
+function Assert-AttemptStages($Lines, [string[]]$Required, [string[]]$Forbidden = @(), [string]$FirstStage = 'preflight version=') {
+    $starts = @($Lines | Where-Object { $_ -match "nsis-attempt id=[a-f0-9]{32} $FirstStage" })
     if ($starts.Count -ne 1) { throw 'Нет единственной новой попытки обновления.' }
     $id = [regex]::Match($starts[0], 'nsis-attempt id=([a-f0-9]{32}) ').Groups[1].Value
     if (-not $id) { throw 'Нет идентификатора попытки.' }
@@ -322,6 +325,7 @@ New-Item -ItemType Directory -Path (Join-Path $work '.nsis-work-v2'), (Join-Path
 Invoke-RecoveryInspection
 Assert-Snapshot $cleanSnapshot
 New-TestWork
+New-Item -ItemType Directory -Path (Join-Path $work '.nsis-work-v2') | Out-Null
 [IO.File]::WriteAllText((Join-Path $work 'unknown.bin'), 'foreign')
 $foreignHash = Hash-File (Join-Path $work 'unknown.bin')
 Assert-InstallerRefuses
@@ -329,8 +333,37 @@ if ((Hash-File (Join-Path $work 'unknown.bin')) -cne $foreignHash) { throw 'Ун
 Assert-Snapshot $cleanSnapshot
 # Only remove this exact synthetic fixture, not an operator's recovery directory.
 Remove-Item -LiteralPath (Join-Path $work 'unknown.bin')
+Remove-Item -LiteralPath (Join-Path $work '.nsis-work-v2')
 Remove-Item -LiteralPath $work
 Write-Host 'NSIS_STAGING_NATIVE=PASS'
+
+# F01: deterministic interrupted-rollback fixture (not a killed installer).
+# Candidate tree is already restored; the saved example differs from the
+# locked current file. Verify that a real sharing violation does NOT keep the
+# old service stopped, and that the incomplete journal is retained for retry.
+New-TestWork
+New-Item -ItemType Directory -Path (Join-Path $work '.nsis-work-v2'), (Join-Path $work 'payload') | Out-Null
+Copy-Item -LiteralPath $example -Destination (Join-Path $work 'previous-example')
+$entry = Get-ItemProperty -LiteralPath $arp
+$svc = Get-CimInstance Win32_Service -Filter "Name='WebAssistant'"
+$fields = @($ExpectedVersion, $entry.DisplayName, $entry.Publisher, $svc.DisplayName, $svc.Description,
+    '1', '1', $ExpectedVersion, $entry.NsisManagedInventory, $entry.NsisManagedInventory)
+$encoded = @($fields | ForEach-Object { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_)) })
+[IO.File]::WriteAllLines((Join-Path $work 'journal'), [string[]]$encoded, [Text.UTF8Encoding]::new($false))
+Stop-Service WebAssistant
+(Get-Service WebAssistant).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+[IO.File]::WriteAllText($example, 'different example in interrupted transaction')
+$locked = [IO.File]::Open($example, 'Open', 'Read', 'Read')
+try { $lines = @(Invoke-RefusalEvidence) } finally { $locked.Dispose() }
+Assert-AttemptStages $lines @('rollback-tree ', 'rollback-example-fail$', 'rollback-state .*running=True$', 'rollback-service-pass$') @('rollback-complete ') 'rollback-tree '
+if (-not (Test-Path -LiteralPath (Join-Path $work 'journal')) -or (Test-Path -LiteralPath (Join-Path $work 'restored'))) {
+    throw 'Неполное восстановление ошибочно отмечено завершённым.'
+}
+Assert-RunningVersion $ExpectedVersion
+Assert-PreservedState
+Invoke-RecoveryInspection
+Assert-Snapshot $cleanSnapshot
+Write-Host 'NSIS_LOCKED_EXAMPLE_ROLLBACK_FIXTURE_NATIVE=PASS'
 
 # Same-version repair with the installation still registered and running.
 [IO.File]::WriteAllText($example, 'stale example for NSIS repair')
@@ -449,13 +482,20 @@ if ($PreviousArtifactPath) {
     $modifiedHash = Hash-File $modified
     Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/scanners" -TimeoutSec 15 | Out-Null
     $oldPid = [int](Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
-    $oldProcesses = @(Get-CimInstance Win32_Process | Where-Object {
-        $_.ProcessId -eq $oldPid -or ($_.ParentProcessId -eq $oldPid -and $_.Name -eq 'NAPS2.Worker.exe' -and $_.ExecutablePath -like "$install\*")
+    $oldServiceProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$oldPid"
+    if (-not $oldServiceProcess -or $oldServiceProcess.ExecutablePath -ne (Join-Path $install 'WebAssistant.exe')) {
+        throw 'Не подтверждён исходный процесс SCM.'
+    }
+    $workerPaths = @((Join-Path $install 'NAPS2.Worker.exe'), (Join-Path $install 'lib\NAPS2.Worker.exe'))
+    $oldProcesses = @($oldServiceProcess) + @(Get-CimInstance Win32_Process -Filter "Name='NAPS2.Worker.exe'" | Where-Object {
+        $_.ParentProcessId -eq $oldPid -and $_.ExecutablePath -in $workerPaths -and $_.CreationDate -ge $oldServiceProcess.CreationDate
     })
     $workerCount = @($oldProcesses | Where-Object Name -eq 'NAPS2.Worker.exe').Count
     Write-Host "nsis_live_workers=$workerCount"
     $beforeUpgradeBackups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | ForEach-Object FullName)
-    Invoke-ExactInstaller
+    Invoke-ExactInstaller -SkipServiceAcceptance
+    # Observe the upgrade itself before the service harness stops/restarts anything.
+    Assert-RunningVersion $ExpectedVersion
     foreach ($old in $oldProcesses) {
         $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($old.ProcessId)"
         if ($current -and $current.CreationDate -eq $old.CreationDate) { throw 'Прежний процесс остался жив.' }
@@ -478,6 +518,7 @@ if ($PreviousArtifactPath) {
         throw 'Не сохранён прежний комплект без описи.'
     }
     Assert-NoWork
+    & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $ExpectedVersion
     Invoke-ExactInstaller
     Assert-PreservedState
     Assert-NoWork
@@ -499,7 +540,11 @@ if ($PreviousArtifactPath) {
     Write-Host "NSIS_UPGRADE_NATIVE=PASS from=$PreviousVersion to=$ExpectedVersion"
     if ($workerCount -eq 0) { Write-Host 'NSIS_LIVE_WORKER_NATIVE=NOT_RUN (не наблюдался живой worker)' }
     else { Write-Host 'NSIS_LIVE_WORKER_NATIVE=PASS' }
-} else { Write-Host 'NSIS_UPGRADE_NATIVE=NOT_RUN (не предоставлен старый точный EXE)' }
+} else {
+    Write-Host 'NSIS_UPGRADE_NATIVE=NOT_RUN (не предоставлен старый точный EXE)'
+    Write-Host 'NSIS_LIVE_WORKER_NATIVE=NOT_RUN (нет перехода между версиями)'
+    Write-Host 'NSIS_DOWNGRADE_NATIVE=NOT_RUN (нет перехода между версиями)'
+}
 # No unconditional overall PASS: skipped companions/live workers remain NOT_RUN.
 } finally {
     Stop-Transcript | Out-Null
