@@ -31,6 +31,11 @@ Var FailureReason
 Var ProductDisplayName
 Var RemovalName
 Var RemovalRequired
+Var InstallMode
+Var InstallerMutex
+Var HelperRoot
+Var HelperExit
+Var HelperReason
 
 ; Не обходить reparse point. Отсутствие каталога допустимо при повторе.
 !macro CheckPath PATH KIND
@@ -114,44 +119,76 @@ Var RemovalRequired
   !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.example.json"
 !macroend
 
-!macro CheckFreeInstallation
+ ; Один установщик/деинсталлятор одновременно. Объект живёт до завершения процесса.
+!macro AcquireInstallerMutex
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\WebAssistant.NSIS.Install") p .r0 ?e'
+  Pop $1
+  StrCpy $InstallerMutex $0
+  ${If} $0 == 0
+  ${OrIf} $1 == 183
+    StrCpy $FailureReason "Уже выполняется установка или удаление WebAssistant."
+    Goto failed
+  ${EndIf}
+!macroend
+
+; Свежий helper, никогда не запускаем код из старого дерева.
+!macro RunNsisHelper COMMAND
+  !insertmacro CheckDirectory "$PROGRAMFILES64"
+  ClearErrors
+  GetTempFileName $HelperRoot "$PROGRAMFILES64"
+  IfErrors failed
+  ClearErrors
+  Delete "$HelperRoot"
+  IfErrors failed
+  !insertmacro CreateProtectedDirectory "$HelperRoot" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+  ClearErrors
+  SetOutPath "$HelperRoot"
+  File /oname=WebAssistant.UpgradePreflight.exe "app\WebAssistant.UpgradePreflight.exe"
+  IfErrors failed
+  StrCpy $HelperExit 1
+  ClearErrors
+  ExecWait '"$HelperRoot\WebAssistant.UpgradePreflight.exe" ${COMMAND} ${WA_VERSION}' $HelperExit
+  ${If} ${Errors}
+    StrCpy $HelperExit 1
+  ${EndIf}
+  SetOutPath "$SYSDIR"
+  StrCpy $HelperReason ""
+  !insertmacro CheckFile "$HelperRoot\reason.txt"
+  ${If} $0 != -1
+    ClearErrors
+    FileOpen $0 "$HelperRoot\reason.txt" r
+    IfErrors failed
+    FileReadUTF16LE $0 $HelperReason
+    FileClose $0
+    !insertmacro RemoveKnownFile "$HelperRoot\reason.txt"
+  ${EndIf}
+  !insertmacro RemoveKnownFile "$HelperRoot\WebAssistant.UpgradePreflight.exe"
+  !insertmacro RemoveDirectory "$HelperRoot"
+!macroend
+
+Function InspectInstallation
   StrCpy $RemovalRequired 0
   StrCpy $RemovalName $ProductDisplayName
   !insertmacro CheckDirectory "$INSTDIR"
-  ; Даже неполная существующая NSIS registration не принадлежит новой установке.
-  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "${ARP}", i 0, i 0x20119, *p .r1) i .r0'
-  ${If} $0 == 0
-    System::Call 'advapi32::RegCloseKey(p r1) i'
-    ; Используем отображаемое имя именно установленного продукта, если оно известно.
-    ClearErrors
-    ReadRegStr $0 HKLM "${ARP}" "DisplayName"
-    ${If} $0 != ""
-      StrCpy $RemovalName $0
-    ${EndIf}
+  !insertmacro RunNsisHelper --inspect-nsis
+  StrCpy $InstallMode $HelperExit
+  ${If} $InstallMode == 2
     StrCpy $RemovalRequired 1
-    StrCpy $FailureReason "Найдена зарегистрированная установка NSIS."
-    Goto failed
+    StrCpy $FailureReason "Подтверждена установка MSI/Burn."
+  ${ElseIf} $InstallMode != 0
+  ${AndIf} $InstallMode != 3
+    ReadRegStr $0 HKLM "${ARP}" "DisplayVersion"
+    StrCpy $FailureReason "Несовместимый владелец, версия или незавершённое обновление. Установлено: $0; запрошено: ${WA_VERSION}.$\r$\n$HelperReason$\r$\nСм. WebAssistant-UpgradePreflight.log в TEMP."
   ${EndIf}
-  ${If} $0 != 2
-  ${AndIf} $0 != 3
-    StrCpy $FailureReason "Ошибка проверки регистрации NSIS: Win32 $0."
-    Goto failed
-  ${EndIf}
-  ClearErrors
-  ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0
-  ${If} ${Errors}
-    StrCpy $FailureReason "Не удалось запустить проверку службы WebAssistant."
-    Goto failed
-  ${EndIf}
-  ${If} $0 == 0
-    StrCpy $RemovalRequired 1
-    StrCpy $FailureReason "Найдена прежняя служба приложения: SCM 0."
-    Goto failed
-  ${ElseIf} $0 == 1072
-    StrCpy $FailureReason "Удаление прежней версии ещё не завершено. Закройте окно служб, при необходимости перезагрузите Windows и повторите установку. (SCM 1072)"
-    Goto failed
-  ${ElseIf} $0 != 1060
-    StrCpy $FailureReason "Не удалось проверить службу приложения. Обратитесь к администратору. (SCM $0)"
+  Return
+failed:
+  StrCpy $InstallMode 1
+FunctionEnd
+
+!macro CheckInstallation
+  Call InspectInstallation
+  ${If} $InstallMode != 0
+  ${AndIf} $InstallMode != 3
     Goto failed
   ${EndIf}
 !macroend
@@ -221,7 +258,8 @@ Function .onInit
   SetShellVarContext all
   ; Игнорируем /D: технический каталог не настраивается.
   StrCpy $INSTDIR "$PROGRAMFILES64\WebAssistant"
-  !insertmacro CheckFreeInstallation
+  !insertmacro AcquireInstallerMutex
+  !insertmacro CheckInstallation
   !insertmacro CheckStatePaths
   Return
 failed:
@@ -237,11 +275,45 @@ FunctionEnd
 Section "WebAssistant"
   StrCpy $FailureReason "Ошибка операции установки. Сохранённые данные не удаляются."
   ; Повторяем проверку после UI и до изменения файлов.
-  !insertmacro CheckFreeInstallation
+  !insertmacro CheckInstallation
   !insertmacro CheckStatePaths
+  ${If} $InstallMode == 3
+    ; Защищённая площадка на том же томе. Helper проверяет комплект и "journal"
+    ; до остановки службы, выполняет замену и восстановление.
+    StrCpy $FailureReason "Ошибка обновления. См. WebAssistant-UpgradePreflight.log в TEMP и $INSTDIR.nsis-update."
+    !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    ClearErrors
+    SetOutPath "$INSTDIR.nsis-update"
+    File /oname=.nsis-work "upgrade-work-marker.txt"
+    IfErrors failed
+    !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update\payload" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    ClearErrors
+    SetOutPath "$INSTDIR.nsis-update\payload"
+    File /r "app\*"
+    IfErrors failed
+    WriteUninstaller "$INSTDIR.nsis-update\payload\uninstall.exe"
+    IfErrors failed
+    ClearErrors
+    SetOutPath "$INSTDIR.nsis-update"
+    File "config\appsettings.json"
+    File "config\appsettings.example.json"
+    File "upgrade-metadata.txt"
+    IfErrors failed
+    !insertmacro RunNsisHelper --upgrade-nsis
+    ${If} $HelperExit != 0
+      StrCpy $FailureReason "$FailureReason$\r$\n$HelperReason"
+      Goto failed
+    ${EndIf}
+    DetailPrint "Неизвестные прежние файлы сохранены при необходимости. Путь указан в WebAssistant-UpgradePreflight.log в TEMP."
+    SetErrorLevel 0
+    Goto done
+  ${EndIf}
   !insertmacro PrepareResidualRoot
   ; После подготовки каталог должен быть свободен; CreateProtectedDirectory не принимает существующий объект.
-  !insertmacro CheckFreeInstallation
+  !insertmacro CheckInstallation
+  ${If} $InstallMode != 0
+    Goto failed
+  ${EndIf}
   ; Существующие каталоги состояния и ACL не изменяем автоматически.
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"
@@ -280,6 +352,7 @@ Section "WebAssistant"
   WriteRegStr HKLM "${ARP}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKLM "${ARP}" "NoModify" 1
   WriteRegDWORD HKLM "${ARP}" "NoRepair" 1
+  WriteRegStr HKLM "${ARP}" "NsisManagedInventory" "${WA_INVENTORY_SHA}"
   IfErrors failed
 
   ClearErrors
@@ -321,7 +394,7 @@ Section "WebAssistant"
   SetErrorLevel 0
   Goto done
 failed:
-  DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. Автоматический rollback не реализован."
+  DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. При незавершённом обновлении повторите запуск установщика."
   SetErrorLevel 1
   ${If} $RemovalRequired == 1
     Call ShowRemovalRequired
@@ -339,6 +412,12 @@ Function un.onInit
   SetRegView 64
   SetShellVarContext all
   ${If} $INSTDIR != "$PROGRAMFILES64\WebAssistant"
+    Goto failed
+  ${EndIf}
+  !insertmacro AcquireInstallerMutex
+  ; Сначала восстановить транзакцию новым установщиком, не удалять прежний комплект.
+  !insertmacro CheckDirectory "$INSTDIR.nsis-update"
+  ${If} $0 != -1
     Goto failed
   ${EndIf}
   !insertmacro CheckDirectory "$INSTDIR"

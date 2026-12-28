@@ -6,10 +6,20 @@ param(
     [Parameter(Mandatory = $true)][switch]$IsolatedTestMachine,
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedPreservedConfigSha256,
     [string]$ExpectedEffectiveMetadataPath,
+    [string]$PreviousArtifactPath,
+    [string]$PreviousSourceSha = 'b50476fbd4483396ae397cafe0b1e52a472e6ad5',
+    [string]$PreviousVersion = '0.3.121',
+    # This must be an older EXE containing the NEW downgrade decision, not 0.3.121.
+    [string]$DowngradeArtifactPath,
+    [string]$DowngradeSourceSha,
+    [string]$DowngradeVersion,
+    [string]$ResultPath = (Join-Path $env:TEMP ('wa-nsis-acceptance-' + [Guid]::NewGuid().ToString('N') + '.txt')),
     [ValidateRange(1024, 65535)][int]$Port = 17654
 )
 
 $ErrorActionPreference = 'Stop'
+Start-Transcript -Path $ResultPath -NoClobber | Out-Null
+try {
 if (-not $IsolatedTestMachine -or -not [Environment]::Is64BitProcess) {
     throw 'Используйте только выделенную x64 Windows VM и 64-bit PowerShell.'
 }
@@ -208,6 +218,11 @@ function Assert-PreservedState {
     }
 }
 
+# Same-version repair with the installation still registered and running.
+[IO.File]::WriteAllText($example, 'stale example for NSIS repair')
+Invoke-ExactInstaller
+Assert-PreservedState
+if ((Hash-File $example) -cne $exampleHash) { throw 'Прямой repair не обновил example.' }
 Invoke-CandidateUninstall
 Assert-PreservedState
 foreach ($relative in $residualHashes.Keys) {
@@ -222,3 +237,91 @@ Invoke-CandidateUninstall
 Assert-PreservedState
 foreach ($file in $sentinels.Keys) { Remove-Item -LiteralPath $file }
 Write-Host "NSIS_A2A_NATIVE=PASS version=$ExpectedVersion source=$ExpectedSourceSha sha256=$sha existing_config=$([bool]$previousHash)"
+
+function Assert-CompanionArtifact([string]$Path, [string]$Source, [string]$Version) {
+    if ($Source -notmatch '^[a-f0-9]{40}$' -or $Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Нужны точные SHA и VERSION дополнительного EXE.' }
+    $item = Get-Item -LiteralPath $Path
+    $hash = (Hash-File $item.FullName).ToLowerInvariant()
+    $meta = Get-Content -LiteralPath "$($item.FullName).provenance.json" -Raw | ConvertFrom-Json
+    $checksum = (Get-Content -LiteralPath "$($item.FullName).sha256" -Raw).Trim()
+    if ($checksum -cne "$hash  $($item.Name)" -or $meta.sha256 -cne $hash -or $meta.artifact -cne $item.Name -or
+        $meta.sourceSha -cne $Source -or $meta.version -cne $Version -or $meta.rid -cne 'win-x64' -or
+        [int64]$meta.size -ne $item.Length -or $item.VersionInfo.ProductVersion -cne $Version -or
+        $item.Name -cne "$($meta.installerBaseName)-win-x64-nsis-$Version.exe") { throw 'Неверное происхождение дополнительного EXE.' }
+    return $item.FullName
+}
+
+if ($PreviousArtifactPath) {
+    if ([version]$PreviousVersion -ge [version]$ExpectedVersion) { throw 'Предыдущая версия должна быть ниже кандидата.' }
+    $previousExe = Assert-CompanionArtifact $PreviousArtifactPath $PreviousSourceSha $PreviousVersion
+    Assert-FreeInstall
+    [IO.File]::AppendAllText($config, "`r`n ") # корректный JSON, изменённые пользовательские байты
+    $activeHash = Hash-File $config
+    $p = Start-Process -FilePath $previousExe -ArgumentList '/S' -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw 'Не удалось установить точный прежний NSIS.' }
+    & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $PreviousVersion
+    $unknown = Join-Path $install 'nsis-unknown-witness.bin'
+    [IO.File]::WriteAllBytes($unknown, [byte[]]@(1, 200, 3))
+    $unknownHash = Hash-File $unknown
+    $extra = Join-Path (Split-Path -Parent $config) ('appsettings.NsisWitness-' + [Guid]::NewGuid().ToString('N') + '.json')
+    [IO.File]::WriteAllText($extra, '{"witness":true}')
+    $sentinels = @{}
+    $sentinels[$extra] = Hash-File $extra
+    foreach ($directory in @('logs', 'data')) {
+        $file = Join-Path (Join-Path $state $directory) ('nsis-upgrade-' + [Guid]::NewGuid().ToString('N') + '.txt')
+        [IO.File]::WriteAllText($file, 'upgrade witness')
+        $sentinels[$file] = Hash-File $file
+    }
+    $oldExampleHash = Hash-File $example
+    $oldAppHash = Hash-File (Join-Path $install 'WebAssistant.exe')
+    # Lock a prior file to force failure after stopping but before replacement.
+    $locked = [IO.File]::Open($unknown, 'Open', 'Read', 'None')
+    try { Assert-InstallerRefuses } finally { $locked.Dispose() }
+    if ((Hash-File (Join-Path $install 'WebAssistant.exe')) -cne $oldAppHash -or
+        (Hash-File $example) -cne $oldExampleHash -or (Get-ItemProperty $arp).DisplayVersion -cne $PreviousVersion -or
+        (Get-Service WebAssistant).Status -ne 'Running') { throw 'Не восстановлена прежняя установка после блокировки.' }
+    Assert-PreservedState
+    Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/scanners" -TimeoutSec 15 | Out-Null
+    $oldPid = [int](Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
+    $oldProcesses = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ProcessId -eq $oldPid -or ($_.ParentProcessId -eq $oldPid -and $_.Name -eq 'NAPS2.Worker.exe' -and $_.ExecutablePath -like "$install\*")
+    })
+    Write-Host "nsis_live_workers=$(@($oldProcesses | Where-Object Name -eq 'NAPS2.Worker.exe').Count)"
+    $beforeUpgradeBackups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | ForEach-Object FullName)
+    Invoke-ExactInstaller
+    foreach ($old in $oldProcesses) {
+        $current = Get-CimInstance Win32_Process -Filter "ProcessId=$($old.ProcessId)"
+        if ($current -and $current.CreationDate -eq $old.CreationDate) { throw 'Прежний процесс остался жив.' }
+    }
+    Assert-PreservedState
+    $newBackups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | Where-Object FullName -notin $beforeUpgradeBackups)
+    if ($newBackups.Count -ne 1 -or (Hash-File (Join-Path $newBackups[0].FullName 'nsis-unknown-witness.bin')) -cne $unknownHash -or
+        (Test-Path -LiteralPath $unknown)) { throw 'Не сохранён неизвестный файл прежнего комплекта.' }
+    # Occupied configured port: restore the previous stopped state and retry after release.
+    Stop-Service WebAssistant
+    (Get-Service WebAssistant).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
+    $listener.Start()
+    try { Assert-InstallerRefuses } finally { $listener.Stop() }
+    if ((Get-Service WebAssistant).Status -ne 'Stopped' -or (Get-ItemProperty $arp).DisplayVersion -cne $ExpectedVersion) { throw 'Не восстановлено остановленное состояние после ошибки запуска.' }
+    Assert-PreservedState
+    Invoke-ExactInstaller
+    Assert-PreservedState
+    if ($DowngradeArtifactPath) {
+        if ([version]$DowngradeVersion -ge [version]$ExpectedVersion) { throw 'Downgrade EXE должен быть ниже установленного.' }
+        $lower = Assert-CompanionArtifact $DowngradeArtifactPath $DowngradeSourceSha $DowngradeVersion
+        $beforePid = (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
+        $p = Start-Process -FilePath $lower -ArgumentList '/S' -Wait -PassThru
+        if ($p.ExitCode -eq 0 -or (Get-ItemProperty $arp).DisplayVersion -cne $ExpectedVersion -or
+            (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId -ne $beforePid) { throw 'Downgrade не блокирован до остановки.' }
+        Write-Host 'NSIS_DOWNGRADE_NATIVE=PASS'
+    } else { Write-Host 'NSIS_DOWNGRADE_NATIVE=NOT_RUN (нужен EXE с новой логикой)' }
+    Invoke-CandidateUninstall
+    Assert-PreservedState
+    foreach ($file in $sentinels.Keys) { Remove-Item -LiteralPath $file }
+    Write-Host "NSIS_UPGRADE_NATIVE=PASS from=$PreviousVersion to=$ExpectedVersion"
+} else { Write-Host 'NSIS_UPGRADE_NATIVE=NOT_RUN (не предоставлен старый точный EXE)' }
+} finally {
+    Stop-Transcript | Out-Null
+    Write-Host "Отчёт: $ResultPath"
+}
