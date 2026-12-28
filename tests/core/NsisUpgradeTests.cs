@@ -63,6 +63,36 @@ public sealed class NsisUpgradeTests : IDisposable
     }
 
     [Fact]
+    public void MissingStagedAndRootMustNotMovePreviousTree()
+    {
+        var root = Path.Combine(sandbox, "root");
+        var staged = Path.Combine(sandbox, "staged");
+        var previous = Path.Combine(sandbox, "previous");
+        Directory.CreateDirectory(previous);
+        File.WriteAllText(Path.Combine(previous, "old.dll"), "old bytes");
+        Assert.Throws<UpgradePreflightException>(() => NsisPayloadSwap.Restore(root, staged, previous));
+        Assert.False(Directory.Exists(root));
+        Assert.Equal("old bytes", File.ReadAllText(Path.Combine(previous, "old.dll")));
+    }
+
+    [Fact]
+    public void RestoringEqualExampleDoesNotReplaceIt()
+    {
+        Directory.CreateDirectory(sandbox);
+        var source = Path.Combine(sandbox, "previous-example");
+        var destination = Path.Combine(sandbox, "appsettings.example.json");
+        File.WriteAllText(source, "same bytes");
+        File.WriteAllText(destination, "same bytes");
+        File.SetLastWriteTimeUtc(source, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(destination, new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        var before = File.GetLastWriteTimeUtc(destination);
+        // RED: the current recovery calls PublishFile even if the old example is already present.
+        var publish = typeof(NsisUpgrade).GetMethod("PublishFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        publish.Invoke(null, new object[] { source, destination, true });
+        Assert.Equal(before, File.GetLastWriteTimeUtc(destination));
+    }
+
+    [Fact]
     public void ObsoleteExactFilesAreRemovedButUnknownAndModifiedBytesSurvive()
     {
         Directory.CreateDirectory(sandbox);
