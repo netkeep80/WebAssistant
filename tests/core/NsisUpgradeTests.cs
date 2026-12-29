@@ -299,6 +299,8 @@ public sealed class NsisStateFilePublicationTests
             Assert.Contains("state-acl code=dangerous-allow", error.Message);
             Assert.Contains("mask=0x00000116", error.Message);
             Assert.Contains("inherited=True", error.Message);
+            Assert.Contains("ProgramData сохраняется", error.Message);
+            Assert.Contains("из резервной копии", error.Message);
             Assert.Equal(before, paths.Select(path => AclOf(path)).ToArray());
             Assert.All(files, file => Assert.Equal("{}", File.ReadAllText(file)));
         }, TrustedDirectory + "(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)");
