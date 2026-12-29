@@ -153,6 +153,8 @@ grep -Fq '!insertmacro RunNsisHelper --upgrade-nsis' installer.nsi
 grep -Fq 'StrCpy $RemovalRequired 1' installer.nsi
 [[ "$(grep -c 'StrCpy $RemovalRequired 1' installer.nsi)" == 1 ]]
 grep -Fq 'Global\WebAssistant.NSIS.Install' installer.nsi
+grep -Fq '!insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update\.nsis-work-v2"' installer.nsi
+! grep -Fq 'File /oname=.nsis-work' installer.nsi
 grep -Fq 'WriteUninstaller "$INSTDIR.nsis-update\payload\uninstall.exe"' installer.nsi
 grep -Fq 'NsisManagedInventory' installer.nsi
 test -s app/.nsis-managed-files
