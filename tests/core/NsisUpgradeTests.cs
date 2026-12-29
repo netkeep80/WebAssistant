@@ -41,6 +41,8 @@ public sealed class NsisUpgradeTests : IDisposable
     [InlineData("S-1-3-0", 0x001F01FFu, 0x03, true, true)]
     [InlineData("S-1-5-18", 0x001F01FFu, 0x03, true, false)]
     [InlineData("S-1-5-32-544", 0x001F01FFu, 0x03, true, false)]
+    [InlineData("S-1-5-32-545", 0x00000116u, 0x12, false, true)]
+    [InlineData("S-1-5-32-545", 0x00000116u, 0x12, true, true)]
     public void StateAclDistinguishesCurrentAndFutureMutation(string sid, uint mask, int flags, bool future, bool expected)
     {
 #pragma warning disable CA1416 // pure arithmetic only, no Windows API
@@ -258,6 +260,116 @@ public sealed class NsisStateFilePublicationTests
 {
     private const string TrustedDirectory = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     private const string TrustedFile = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
+    [Fact]
+    public void ReportedLegacyInheritedContainerWriteIsStillRejectedByCurrentStrictPolicy()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        ReproduceReportedLegacyAcl();
+    }
+
+    // Characterization/RED evidence for #381, not a successful upgrade.
+    // Reproduce the exact reported ACE through real NTFS inheritance.
+    // Use a private test parent with a trusted Administrators owner instead
+    // of touching ProgramData (whose reported owner is SYSTEM).
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void ReproduceReportedLegacyAcl()
+    {
+        const string users = "S-1-5-32-545";
+        const string parentSddl = TrustedDirectory + "(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)";
+        var parent = Path.Combine(Path.GetTempPath(), "wa-nsis-381-legacy-" + Guid.NewGuid().ToString("N"));
+        var state = Path.Combine(parent, "WebAssistant");
+        Directory.CreateDirectory(parent);
+        try
+        {
+            SetDirectoryAcl(parent, parentSddl);
+            Directory.CreateDirectory(state);
+            SetFixtureOwner(state, true);
+            var directories = new[] { state, Path.Combine(state, "config"), Path.Combine(state, "logs"), Path.Combine(state, "data") };
+            foreach (var directory in directories.Skip(1))
+            {
+                Directory.CreateDirectory(directory);
+                SetFixtureOwner(directory, true);
+            }
+
+            static RawSecurityDescriptor ReadDescriptor(string path, bool directory)
+            {
+                const AccessControlSections sections = AccessControlSections.Owner | AccessControlSections.Access;
+                FileSystemSecurity acl = directory
+                    ? new DirectoryInfo(path).GetAccessControl(sections)
+                    : new FileInfo(path).GetAccessControl(sections);
+                return new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
+            }
+            static CommonAce ReportedAce(RawSecurityDescriptor descriptor) =>
+                Assert.Single(descriptor.DiscretionaryAcl!.OfType<CommonAce>(), ace =>
+                    ace.AceQualifier == AceQualifier.AccessAllowed &&
+                    ace.SecurityIdentifier.Value == users && unchecked((uint)ace.AccessMask) == 0x116);
+
+            Assert.Equal(AceFlags.ContainerInherit, ReportedAce(ReadDescriptor(parent, true)).AceFlags);
+            foreach (var directory in directories)
+            {
+                var descriptor = ReadDescriptor(directory, true);
+                Assert.Equal("S-1-5-32-544", descriptor.Owner!.Value);
+                Assert.False((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0);
+                Assert.Equal(AceFlags.ContainerInherit | AceFlags.Inherited, ReportedAce(descriptor).AceFlags);
+            }
+
+            var config = Path.Combine(state, "config", "appsettings.json");
+            var example = Path.Combine(state, "config", "appsettings.example.json");
+            foreach (var file in new[] { config, example })
+            {
+                File.WriteAllText(file, "{}");
+                SetFixtureOwner(file, false);
+                // CI-only inheritance does not grant 0x116 to existing files.
+                var descriptor = ReadDescriptor(file, false);
+                Assert.Equal("S-1-5-32-544", descriptor.Owner!.Value);
+                Assert.DoesNotContain(descriptor.DiscretionaryAcl!.OfType<CommonAce>(), ace =>
+                    ace.SecurityIdentifier.Value == users && unchecked((uint)ace.AccessMask) == 0x116);
+                NsisStateSecurity.CheckDescriptor(file, descriptor, futureChildren: false);
+            }
+
+            var paths = new[] { parent }.Concat(directories).Concat([config, example]).ToArray();
+            var before = paths.Select(path => AclOf(path)).ToArray();
+            foreach (var directory in directories)
+            {
+                var descriptor = ReadDescriptor(directory, true);
+                var rejection = Assert.Throws<UpgradePreflightException>(() =>
+                    NsisStateSecurity.CheckDescriptor(directory, descriptor, futureChildren: directory != state));
+                Assert.Contains("state-acl code=dangerous-allow", rejection.Message);
+                Assert.Contains("mask=0x00000116", rejection.Message);
+                Assert.Contains("inherited=True", rejection.Message);
+            }
+
+            var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
+            Assert.Contains(state, error.Message);
+            Assert.Contains("mask=0x00000116", error.Message);
+            Assert.Equal(before, paths.Select(path => AclOf(path)).ToArray());
+            Assert.Equal("{}", File.ReadAllText(config));
+            Assert.Equal("{}", File.ReadAllText(example));
+        }
+        finally { Directory.Delete(parent, recursive: true); }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void SetFixtureOwner(string path, bool directory)
+    {
+        // Owner only: never replace child's inherited DACL with a fixture ACL.
+        var owner = new System.Security.Principal.SecurityIdentifier("S-1-5-32-544");
+        if (directory)
+        {
+            var info = new DirectoryInfo(path);
+            var acl = info.GetAccessControl(AccessControlSections.Owner);
+            acl.SetOwner(owner);
+            info.SetAccessControl(acl);
+        }
+        else
+        {
+            var info = new FileInfo(path);
+            var acl = info.GetAccessControl(AccessControlSections.Owner);
+            acl.SetOwner(owner);
+            info.SetAccessControl(acl);
+        }
+    }
 
     [Fact]
     public void ProtectedChildrenAndInheritOnlyRootAllowPublication()
