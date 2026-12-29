@@ -151,7 +151,11 @@ grep -Fq '!insertmacro RunNsisHelper --prepare-nsis-install' installer.nsi
 grep -Fq 'FileReadUTF16LE $0 $HelperReason' installer.nsi
 grep -Fq 'См. $TEMP\WebAssistant-UpgradePreflight.log.' installer.nsi
 ! grep -Fq 'CheckFreeInstallation' installer.nsi
-[[ "$(grep -c '!insertmacro CheckInstallation' installer.nsi)" == 3 ]]
+[[ "$(grep -c '!insertmacro CheckInstallation' installer.nsi)" == 4 ]]
+! grep -Fq 'CheckStatePaths' installer.nsi
+grep -Fq -- '--stop-nsis' installer.nsi
+# The final check happens after SCM start, not only before publishing.
+sed -n '/net.exe" start WebAssistant/,/^failed:/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
 grep -Fq '!insertmacro RunNsisHelper --inspect-nsis' installer.nsi
 grep -Fq '!insertmacro RunNsisHelper --upgrade-nsis' installer.nsi
 grep -Fq 'StrCpy $RemovalRequired 1' installer.nsi

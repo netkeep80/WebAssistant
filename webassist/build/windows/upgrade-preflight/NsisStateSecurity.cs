@@ -17,17 +17,19 @@ internal static class NsisStateSecurity
     internal static void Check(string state, bool allowMissingDirectories)
     {
         var parent = Path.GetDirectoryName(state)!;
-        CheckObject(parent, true, false, false, ParentMutation);
-        if (!CheckObject(state, true, allowMissingDirectories, false, Mutation)) return;
-        // The installer creates only these children of the state root, with
-        // protected DACLs. Inherit-only ACEs on the root do not affect it.
-        // Existing children are checked using their actual descriptors.
+        CheckObject(parent, true, false, ParentMutation);
+        if (CheckObject(state, true, allowMissingDirectories) is null) return;
+
+        // Required layout (missing is allowed only before clean creation).
         foreach (var name in new[] { "config", "logs", "data" })
-        {
-            var path = Path.Combine(state, name);
-            if (CheckObject(path, true, allowMissingDirectories, true, Mutation))
-                CheckChildren(path);
-        }
+            CheckObject(Path.Combine(state, name), true, allowMissingDirectories);
+        foreach (var name in new[] { "appsettings.json", "appsettings.example.json" })
+            CheckObject(Path.Combine(state, "config", name), false, true);
+
+        // A configured LogDirectory can be anywhere inside this private tree,
+        // not only in the default logs directory. Check all existing objects
+        // and the rights that every directory can pass to new descendants.
+        CheckChildren(state);
     }
 
     private static void CheckChildren(string directory)
@@ -36,9 +38,10 @@ internal static class NsisStateSecurity
         {
             foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
             {
-                var isDirectory = (File.GetAttributes(entry) & FileAttributes.Directory) != 0;
-                CheckObject(entry, isDirectory, false, isDirectory, Mutation);
-                if (isDirectory) CheckChildren(entry);
+                // A trusted writer may finish an atomic rename between
+                // enumeration and open. Only actual not-found is ignorable.
+                if (CheckObject(entry, null, true) == true)
+                    CheckChildren(entry);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -47,7 +50,9 @@ internal static class NsisStateSecurity
         }
     }
 
-    private static bool CheckObject(string path, bool directory, bool missing, bool futureChildren, uint mutation)
+    // True = directory, false = file, null = permitted missing object.
+    // Infer type from the same handle used to read the security descriptor.
+    private static bool? CheckObject(string path, bool? expectedDirectory, bool allowMissing, uint mutation = Mutation)
     {
         try
         {
@@ -58,14 +63,15 @@ internal static class NsisStateSecurity
             if (handle.IsInvalid)
             {
                 var code = Marshal.GetLastWin32Error();
-                if (missing && code is 2 or 3) return false;
-                throw Failure(path, "read-failed", $"Win32={code}");
+                if (allowMissing && code is 2 or 3) return null;
+                throw Failure(path, code is 2 or 3 ? "missing" : "read-failed", $"Win32={code}");
             }
             if (!GetFileInformationByHandleEx(handle, 9, out var info, 8))
                 throw Failure(path, "read-failed", $"Win32={Marshal.GetLastWin32Error()}");
             var attributes = (FileAttributes)info.Attributes;
-            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) !=
-                (directory ? FileAttributes.Directory : 0))
+            var directory = (attributes & FileAttributes.Directory) != 0;
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
+                (expectedDirectory is bool expected && expected != directory))
                 throw Failure(path, "invalid-path", $"attributes={attributes}");
 
             var result = GetSecurityInfo(handle, 1, 5, out _, out _, out _, out _, out var buffer);
@@ -78,8 +84,8 @@ internal static class NsisStateSecurity
                 descriptor = new RawSecurityDescriptor(bytes, 0);
             }
             finally { LocalFree(buffer); }
-            CheckDescriptor(path, descriptor, futureChildren, mutation);
-            return true;
+            CheckDescriptor(path, descriptor, directory && mutation == Mutation, mutation);
+            return directory;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -161,7 +167,9 @@ internal static class NsisStateSecurity
             _ => "Неподдерживаемая структура прав."
         };
         return new($"Не подтверждена безопасность папки настроек и данных: {path}. {reason} " +
-            $"Попросите администратора проверить права и повторите установку; удалять приложение не нужно. " +
+            "Права автоматически не исправляются. Сохраните данные и журнал, обратитесь к администратору. " +
+            "Для старой тестовой установки — ручное восстановление из резервной копии (см. руководство). Простое удаление не исправляет ACL: ProgramData сохраняется. " +
+            "Не удаляйте данные или незавершённую транзакцию. " +
             $"state-acl code={code} {details}");
     }
 }

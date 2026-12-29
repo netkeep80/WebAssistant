@@ -174,7 +174,7 @@ internal sealed class NsisUpgrade
         Require(NsisUpgradeDecision.ParseVersion(FileVersionInfo.GetVersionInfo(Path.Combine(Payload, "WebAssistant.exe")).ProductVersion) ==
             NsisUpgradeDecision.ParseVersion(version), "Не совпадает версия нового payload.");
         var meta = NsisUpgradeJournal.ReadFields(Path.Combine(Work, "upgrade-metadata.txt"), 3);
-        CheckExample();
+        CheckState();
         Require(Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед остановкой службы.");
         var old = environment.TryGetWebAssistantService()!;
         Require(old.State is ServiceState.Running or ServiceState.Stopped, "Служба в переходном состоянии.");
@@ -232,6 +232,8 @@ internal sealed class NsisUpgrade
             Trace($"start-attempt version={version}");
             await StartAsync();
             await VerifyHealthAsync(version);
+            stage = "state-acl";
+            CheckState(); // Runtime may have created configuration or daily logs.
             stage = "registration";
             SetRegistration(arp, version, meta[0], meta[2], journal.IncomingInventory);
             WriteFields(Committed, [version]);
@@ -340,7 +342,7 @@ internal sealed class NsisUpgrade
             () => { CheckState(); RemoveConfigTemp(Config); },
             () =>
             {
-                CheckExample();
+                CheckState();
                 RemoveConfigTemp(Example);
                 if (old.HadExample) PublishFile(PreviousExample, Example, replace: true);
                 else if (Exists(Example)) File.Delete(Example);
@@ -363,6 +365,7 @@ internal sealed class NsisUpgrade
                     VerifyRootVersion(old.PreviousVersion);
                     await StartAsync();
                     await VerifyHealthAsync(old.PreviousVersion);
+                    CheckState();
                 }
                 else if (environment.TryGetWebAssistantService()?.State != ServiceState.Stopped)
                     await StopAsync();
@@ -607,20 +610,12 @@ internal sealed class NsisUpgrade
         try
         {
             NsisStateSecurity.Check(state, allowMissingDirectories);
-            CheckPath(Config, directory: false, missing: true);
-            CheckPath(Example, directory: false, missing: true);
         }
         catch (Exception error)
         {
             Trace($"state-acl-fail reason={error.Message}");
             throw;
         }
-    }
-
-    private void CheckExample()
-    {
-        CheckState();
-        CheckPath(Example, directory: false, missing: true);
     }
 
     private static void CheckTree(string path)

@@ -110,16 +110,7 @@ Var HelperReason
   ${EndIf}
 !macroend
 
-!macro CheckStatePaths
-  !insertmacro CheckDirectory "$APPDATA\WebAssistant"
-  !insertmacro CheckDirectory "$APPDATA\WebAssistant\config"
-  !insertmacro CheckDirectory "$APPDATA\WebAssistant\logs"
-  !insertmacro CheckDirectory "$APPDATA\WebAssistant\data"
-  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
-  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.example.json"
-!macroend
-
- ; Один установщик/деинсталлятор одновременно. Объект живёт до завершения процесса.
+; Один установщик/деинсталлятор одновременно. Объект живёт до завершения процесса.
 !macro AcquireInstallerMutex
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\WebAssistant.NSIS.Install") p .r0 ?e'
   Pop $1
@@ -253,7 +244,6 @@ Function .onInit
   StrCpy $INSTDIR "$PROGRAMFILES64\WebAssistant"
   !insertmacro AcquireInstallerMutex
   !insertmacro CheckInstallation
-  !insertmacro CheckStatePaths
   Return
 failed:
   SetErrorLevel 1
@@ -269,7 +259,6 @@ Section "WebAssistant"
   StrCpy $FailureReason "Ошибка операции установки. Сохранённые данные не удаляются."
   ; Повторяем проверку после UI и до изменения файлов.
   !insertmacro CheckInstallation
-  !insertmacro CheckStatePaths
   ${If} $InstallMode == 3
     ; Защищённая площадка на том же томе. Helper проверяет комплект и "journal"
     ; до остановки службы, выполняет замену и восстановление.
@@ -378,6 +367,12 @@ Section "WebAssistant"
   ${If} $0 != 0
     Goto failed
   ${EndIf}
+  ; Проверяем постусловие уже установленной службы: runtime мог создать
+  ; маркер и журналы. Тот же помощник, что используется при обновлении.
+  !insertmacro CheckInstallation
+  ${If} $InstallMode != 3
+    Goto failed
+  ${EndIf}
   SetErrorLevel 0
   Goto done
 failed:
@@ -447,7 +442,7 @@ Section "Uninstall"
     ${EndIf}
     ; Штатная остановка service/worker из действующей реализации.
     ClearErrors
-    ExecWait '"$INSTDIR\WebAssistant.UpgradePreflight.exe"' $0
+    ExecWait '"$INSTDIR\WebAssistant.UpgradePreflight.exe" --stop-nsis' $0
     IfErrors failed
     ${If} $0 != 0
       Goto failed

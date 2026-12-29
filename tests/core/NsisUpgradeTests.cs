@@ -265,131 +265,57 @@ public sealed class NsisStateFilePublicationTests
     public void ReportedLegacyInheritedContainerWriteIsStillRejectedByCurrentStrictPolicy()
     {
         if (!OperatingSystem.IsWindows()) return;
-        ReproduceReportedLegacyAcl();
-    }
-
-    // Characterization/RED evidence for #381, not a successful upgrade.
-    // Reproduce the exact reported ACE through real NTFS inheritance.
-    // Use a private test parent with a trusted Administrators owner instead
-    // of touching ProgramData (whose reported owner is SYSTEM).
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void ReproduceReportedLegacyAcl()
-    {
-        const string users = "S-1-5-32-545";
-        const string parentSddl = TrustedDirectory + "(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)";
-        var parent = Path.Combine(Path.GetTempPath(), "wa-nsis-381-legacy-" + Guid.NewGuid().ToString("N"));
-        var state = Path.Combine(parent, "WebAssistant");
-        Directory.CreateDirectory(parent);
-        try
+        // Exact ACE through NTFS inheritance. A private BA-owned fixture parent
+        // replaces ProgramData (whose reported owner is SYSTEM).
+        WithState((parent, state) =>
         {
-            SetDirectoryAcl(parent, parentSddl);
-            Directory.CreateDirectory(state);
-            SetFixtureOwner(state, true);
-            var directories = new[] { state, Path.Combine(state, "config"), Path.Combine(state, "logs"), Path.Combine(state, "data") };
-            foreach (var directory in directories.Skip(1))
-            {
-                Directory.CreateDirectory(directory);
-                SetFixtureOwner(directory, true);
-            }
-
-            static RawSecurityDescriptor ReadDescriptor(string path, bool directory)
-            {
-                const AccessControlSections sections = AccessControlSections.Owner | AccessControlSections.Access;
-                FileSystemSecurity acl = directory
-                    ? new DirectoryInfo(path).GetAccessControl(sections)
-                    : new FileInfo(path).GetAccessControl(sections);
-                return new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-            }
-            static CommonAce ReportedAce(RawSecurityDescriptor descriptor) =>
-                Assert.Single(descriptor.DiscretionaryAcl!.OfType<CommonAce>(), ace =>
+            static RawSecurityDescriptor Descriptor(string path) => new(AclOf(path));
+            static CommonAce ReportedAce(string path) => Assert.Single(
+                Descriptor(path).DiscretionaryAcl!.OfType<CommonAce>(), ace =>
                     ace.AceQualifier == AceQualifier.AccessAllowed &&
-                    ace.SecurityIdentifier.Value == users && unchecked((uint)ace.AccessMask) == 0x116);
+                    ace.SecurityIdentifier.Value == "S-1-5-32-545" && ace.AccessMask == 0x116);
 
-            Assert.Equal(AceFlags.ContainerInherit, ReportedAce(ReadDescriptor(parent, true)).AceFlags);
-            foreach (var directory in directories)
+            Assert.Equal(AceFlags.ContainerInherit, ReportedAce(parent).AceFlags);
+            var dirs = new[] { state, Path.Combine(state, "config"), Path.Combine(state, "logs"), Path.Combine(state, "data") };
+            var files = new[] { Path.Combine(state, "config", "appsettings.json"), Path.Combine(state, "config", "appsettings.example.json") };
+            foreach (var dir in dirs)
             {
-                var descriptor = ReadDescriptor(directory, true);
-                Assert.Equal("S-1-5-32-544", descriptor.Owner!.Value);
-                Assert.False((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0);
-                Assert.Equal(AceFlags.ContainerInherit | AceFlags.Inherited, ReportedAce(descriptor).AceFlags);
+                Assert.False((Descriptor(dir).ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0);
+                Assert.Equal(AceFlags.ContainerInherit | AceFlags.Inherited, ReportedAce(dir).AceFlags);
+                Assert.True(Descriptor(dir).Owner?.Value is "S-1-5-18" or "S-1-5-32-544");
             }
-
-            var config = Path.Combine(state, "config", "appsettings.json");
-            var example = Path.Combine(state, "config", "appsettings.example.json");
-            foreach (var file in new[] { config, example })
+            foreach (var file in files)
             {
                 File.WriteAllText(file, "{}");
-                SetFixtureOwner(file, false);
-                // CI-only inheritance does not grant 0x116 to existing files.
-                var descriptor = ReadDescriptor(file, false);
-                Assert.Equal("S-1-5-32-544", descriptor.Owner!.Value);
-                Assert.DoesNotContain(descriptor.DiscretionaryAcl!.OfType<CommonAce>(), ace =>
-                    ace.SecurityIdentifier.Value == users && unchecked((uint)ace.AccessMask) == 0x116);
-                NsisStateSecurity.CheckDescriptor(file, descriptor, futureChildren: false);
+                // CI-only inheritance does not grant 0x116 on regular files.
+                Assert.DoesNotContain(Descriptor(file).DiscretionaryAcl!.OfType<CommonAce>(),
+                    ace => ace.SecurityIdentifier.Value == "S-1-5-32-545" && ace.AccessMask == 0x116);
+                NsisStateSecurity.CheckDescriptor(file, Descriptor(file), false);
             }
-
-            var paths = new[] { parent }.Concat(directories).Concat([config, example]).ToArray();
+            var paths = new[] { parent }.Concat(dirs).Concat(files).ToArray();
             var before = paths.Select(path => AclOf(path)).ToArray();
-            foreach (var directory in directories)
-            {
-                var descriptor = ReadDescriptor(directory, true);
-                var rejection = Assert.Throws<UpgradePreflightException>(() =>
-                    NsisStateSecurity.CheckDescriptor(directory, descriptor, futureChildren: directory != state));
-                Assert.Contains("state-acl code=dangerous-allow", rejection.Message);
-                Assert.Contains("mask=0x00000116", rejection.Message);
-                Assert.Contains("inherited=True", rejection.Message);
-            }
-
             var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
             Assert.Contains(state, error.Message);
+            Assert.Contains("state-acl code=dangerous-allow", error.Message);
             Assert.Contains("mask=0x00000116", error.Message);
+            Assert.Contains("inherited=True", error.Message);
             Assert.Equal(before, paths.Select(path => AclOf(path)).ToArray());
-            Assert.Equal("{}", File.ReadAllText(config));
-            Assert.Equal("{}", File.ReadAllText(example));
-        }
-        finally { Directory.Delete(parent, recursive: true); }
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void SetFixtureOwner(string path, bool directory)
-    {
-        // Owner only: never replace child's inherited DACL with a fixture ACL.
-        var owner = new System.Security.Principal.SecurityIdentifier("S-1-5-32-544");
-        if (directory)
-        {
-            var info = new DirectoryInfo(path);
-            var acl = info.GetAccessControl(AccessControlSections.Owner);
-            acl.SetOwner(owner);
-            info.SetAccessControl(acl);
-        }
-        else
-        {
-            var info = new FileInfo(path);
-            var acl = info.GetAccessControl(AccessControlSections.Owner);
-            acl.SetOwner(owner);
-            info.SetAccessControl(acl);
-        }
+            Assert.All(files, file => Assert.Equal("{}", File.ReadAllText(file)));
+        }, TrustedDirectory + "(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)");
     }
 
     [Fact]
-    public void ProtectedChildrenAndInheritOnlyRootAllowPublication()
+    public void SafeInheritanceAndReadOnlyAllowPublication()
     {
         if (!OperatingSystem.IsWindows()) return;
         WithState((parent, state) =>
         {
-            SetDirectoryAcl(state, TrustedDirectory + "(A;OIIO;0x2;;;BU)");
+            SetDirectoryAcl(state, TrustedDirectory + "(A;OICIIO;FA;;;CO)(A;OICI;FR;;;BU)");
             var config = Path.Combine(state, "config");
             SetDirectoryAcl(config, TrustedDirectory + "(A;OICIIO;FA;;;CO)");
             var extra = Path.Combine(config, "appsettings.fixture.json");
             File.WriteAllText(extra, "{}");
             SetFileAcl(extra, TrustedFile + "(A;;FR;;;BU)");
-
-            // The unchanged v0.3.123 directory filter was also used for state.
-            // Reproduce its rejection of this same real, protected fixture.
-            var oldCheck = typeof(NsisUpgrade).GetMethod("CheckTrustedDirectory",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            var oldFailure = Assert.Throws<System.Reflection.TargetInvocationException>(() => oldCheck.Invoke(null, [state]));
-            Assert.IsType<UpgradePreflightException>(oldFailure.InnerException);
 
             var before = AclOf(state);
             NsisStateSecurity.Check(state, allowMissingDirectories: false);
@@ -408,11 +334,6 @@ public sealed class NsisStateFilePublicationTests
             var extra = Path.Combine(config, "appsettings.fixture.json");
             File.WriteAllText(extra, "{}");
             SetFileAcl(extra, TrustedFile + "(A;;0x2;;;BU)");
-            // Old check examined these directories, not the runtime file.
-            var oldCheck = typeof(NsisUpgrade).GetMethod("CheckTrustedDirectory",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            oldCheck.Invoke(null, [state]);
-            oldCheck.Invoke(null, [config]);
             var before = AclOf(extra);
             var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
             Assert.Contains("dangerous-allow", error.Message);
@@ -441,9 +362,7 @@ public sealed class NsisStateFilePublicationTests
         if (!OperatingSystem.IsWindows()) return;
         WithState((parent, state) =>
         {
-            // LogDirectory can legitimately point directly below the state root.
-            // Even when all currently existing managed children are protected,
-            // a new file/subdirectory could inherit write permission.
+            // A new LogDirectory can inherit write permission directly from the state root.
             SetDirectoryAcl(state, TrustedDirectory + "(A;OICIIO;0x116;;;BU)");
             var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
             Assert.Contains("dangerous-allow", error.Message);
@@ -459,7 +378,6 @@ public sealed class NsisStateFilePublicationTests
         {
             var custom = Path.Combine(state, "custom-logs");
             Directory.CreateDirectory(custom);
-            SetDirectoryAcl(custom, TrustedDirectory);
             var file = Path.Combine(custom, "webassistant-safe-v1-fixture.log");
             File.WriteAllText(file, "log");
             SetFileAcl(file, TrustedFile + "(A;;0x2;;;BU)");
@@ -538,21 +456,21 @@ public sealed class NsisStateFilePublicationTests
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void WithState(Action<string, string> action)
+    private static void WithState(Action<string, string> action, string? inheritedFixtureAcl = null)
     {
         var parent = Path.Combine(Path.GetTempPath(), "wa-nsis-state-acl-" + Guid.NewGuid().ToString("N"));
         var state = Path.Combine(parent, "WebAssistant");
         Directory.CreateDirectory(parent);
         try
         {
-            SetDirectoryAcl(parent, TrustedDirectory);
+            SetDirectoryAcl(parent, inheritedFixtureAcl ?? TrustedDirectory);
             Directory.CreateDirectory(state);
-            SetDirectoryAcl(state, TrustedDirectory);
+            if (inheritedFixtureAcl is null) SetDirectoryAcl(state, TrustedDirectory);
             foreach (var name in new[] { "config", "logs", "data" })
             {
                 var child = Path.Combine(state, name);
                 Directory.CreateDirectory(child);
-                SetDirectoryAcl(child, TrustedDirectory);
+                if (inheritedFixtureAcl is null) SetDirectoryAcl(child, TrustedDirectory);
             }
             action(parent, state);
         }

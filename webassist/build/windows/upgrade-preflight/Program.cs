@@ -69,7 +69,9 @@ internal static class Program
             var orchestrator = new UpgradePreflightOrchestrator(environment, policy);
             await orchestrator.RunAsync(CancellationToken.None);
 
-            if (serviceBeforeStop is not null)
+            // The NSIS uninstaller preserves its already-persistent state.
+            // Legacy configuration migration belongs to the unchanged WiX path.
+            if (serviceBeforeStop is not null && args is not ["--stop-nsis"])
             {
                 var legacyApplicationRoot = Path.GetDirectoryName(
                     serviceBeforeStop.ExecutablePath);
