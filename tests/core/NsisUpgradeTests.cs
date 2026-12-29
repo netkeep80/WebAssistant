@@ -436,6 +436,88 @@ public sealed class NsisStateFilePublicationTests
     }
 
     [Fact]
+    public void StateRootMustBeSafeForFutureLogDirectory()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithState((parent, state) =>
+        {
+            // LogDirectory can legitimately point directly below the state root.
+            // Even when all currently existing managed children are protected,
+            // a new file/subdirectory could inherit write permission.
+            SetDirectoryAcl(state, TrustedDirectory + "(A;OICIIO;0x116;;;BU)");
+            var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
+            Assert.Contains("dangerous-allow", error.Message);
+            Assert.Contains(state, error.Message);
+        });
+    }
+
+    [Fact]
+    public void ActualCustomLogBranchMustAlsoBeChecked()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithState((parent, state) =>
+        {
+            var custom = Path.Combine(state, "custom-logs");
+            Directory.CreateDirectory(custom);
+            SetDirectoryAcl(custom, TrustedDirectory);
+            var file = Path.Combine(custom, "webassistant-safe-v1-fixture.log");
+            File.WriteAllText(file, "log");
+            SetFileAcl(file, TrustedFile + "(A;;0x2;;;BU)");
+            var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
+            Assert.Contains("dangerous-allow", error.Message);
+            Assert.Contains(file, error.Message);
+        });
+    }
+
+    [Fact]
+    public void RuntimeCreatedConfigurationLogAndDataRemainEligibleForUpdate()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithState((parent, state) =>
+        {
+            // Real product writers, no ACL fixup on the objects they create.
+            var application = Path.Combine(parent, "application");
+            Directory.CreateDirectory(application);
+            var seed = Path.Combine(application, "appsettings.json");
+            File.WriteAllText(seed, "{}");
+            var config = Path.Combine(state, "config", "appsettings.json");
+            var example = Path.Combine(state, "config", "appsettings.example.json");
+            NsisUpgrade.PublishFile(seed, config, replace: false);
+            NsisUpgrade.PublishFile(seed, example, replace: true);
+            File.WriteAllText(Path.Combine(application, "appsettings.Fixture.json"), "{\"fixture\":true}");
+            var initial = new[] { state, Path.Combine(state, "config"), Path.Combine(state, "logs"),
+                Path.Combine(state, "data"), config, example };
+            var acls = initial.Select(path => AclOf(path)).ToArray();
+            NsisStateSecurity.Check(state, false);
+            var prepared = WebAssistant.Runtime.WindowsConfigurationLifecycle.Prepare(application, parent);
+            Assert.Equal(config, prepared.ActiveConfigurationPath);
+            Assert.True(File.Exists(Path.Combine(prepared.ConfigurationRoot, ".persistent-config-v1")));
+            Assert.True(File.Exists(Path.Combine(prepared.ConfigurationRoot, "appsettings.Fixture.json")));
+            var logs = Path.Combine(state, "custom-logs");
+            using (var provider = new WebAssistant.Logging.DailyFileLoggerProvider(logs))
+                Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(
+                    provider.CreateLogger("WebAssistant.NsisFixture"), "lifecycle witness");
+            Assert.Contains("lifecycle witness", File.ReadAllText(Assert.Single(Directory.GetFiles(logs))));
+            var data = Path.Combine(state, "data");
+            using (var storage = new WebAssistant.FileSystem.WindowsRootedFileSystem(data))
+            {
+                storage.CreateDirectoryAsync("fixture").GetAwaiter().GetResult();
+                using var bytes = new MemoryStream(new byte[] { 1, 2, 3 });
+                storage.PublishNewFileAsync("fixture/witness.txt", bytes).GetAwaiter().GetResult();
+            }
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(Path.Combine(data, "fixture", "witness.txt")));
+            File.AppendAllText(config, "\r\n ");
+            var edited = File.ReadAllBytes(config);
+            File.WriteAllText(seed, "{\"newExample\":true}");
+            NsisStateSecurity.Check(state, false);
+            NsisUpgrade.PublishFile(seed, example, replace: true);
+            NsisStateSecurity.Check(state, false);
+            Assert.Equal(edited, File.ReadAllBytes(config));
+            Assert.Equal(acls, initial.Select(path => AclOf(path)).ToArray());
+        });
+    }
+
+    [Fact]
     public void ExampleReplacementPreservesExistingDacl()
     {
         if (!OperatingSystem.IsWindows()) return;
