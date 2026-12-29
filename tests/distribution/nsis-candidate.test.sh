@@ -111,6 +111,15 @@ cmp "$FIXTURE_PRODUCT/build/common/appsettings.example.json" config/appsettings.
 grep -Fq 'Delete "$INSTDIR\runtimes\win-x64\native\dependency.dll"' remove-files.nsh
 grep -Fq 'Delete "$INSTDIR\WebAssistant.UpgradePreflight.exe"' remove-files.nsh
 grep -Fq '!insertmacro CheckDirectory "$INSTDIR\runtimes\win-x64\native"' check-dirs.nsh
+# grep возвращает 1 только при отсутствии совпадения. Ошибка чтения тоже должна прервать тест.
+reject_match() {
+    if grep "$@"; then
+        printf 'Запрещённая конструкция в установщике: %s\n' "$*" >&2
+        return 1
+    else
+        [[ $? == 1 ]]
+    fi
+}
 grep -Fq 'RequestExecutionLevel admin' installer.nsi
 grep -Fq 'CRCCheck force' installer.nsi
 # Native Windows makensis splits File wildcards on backslashes, not forward slashes.
@@ -120,8 +129,9 @@ grep -Eq '^[[:space:]]+File "config\\appsettings.json"$' installer.nsi
 grep -Eq '^[[:space:]]+File "config\\appsettings.example.json"$' installer.nsi
 # IntOp returns decimal text; the directory kind literal is hexadecimal.
 grep -Fxq '    ${If} $2 <> ${KIND}' installer.nsi
-! grep -Fq '${If} $2 != ${KIND}' installer.nsi
-grep -Fq 'Установка не может начаться.$\r$\n$FailureReason' installer.nsi
+reject_match -Fq '${If} $2 != ${KIND}' installer.nsi
+sed -n '/^Function \.onInit$/,/^FunctionEnd$/p' installer.nsi |
+    grep -F 'MessageBox MB_OK|MB_ICONSTOP' | grep -F '«$ProductDisplayName»' | grep -Fq '$FailureReason'
 grep -Fq 'StrCpy $ProductDisplayName $R3' installer.nsi
 grep -Fq 'StrCpy $RemovalName $ProductDisplayName' installer.nsi
 grep -Fq 'приложение «$RemovalName»' installer.nsi
@@ -137,32 +147,36 @@ grep -Fq 'user32::AllowSetForegroundWindow(i r1)' installer.nsi
 grep -Fq '/SD IDNO IDNO done' installer.nsi
 grep -Fq '${ElseIf} $0 != 1060' installer.nsi
 # The new action is only a Windows UI handoff, never automatic uninstall.
-! grep -Eq '^[[:space:]]*(Exec|ExecWait|ExecShell)[[:space:]].*UninstallString' installer.nsi
+reject_match -Eq '^[[:space:]]*(Exec|ExecWait|ExecShell)[[:space:]].*UninstallString' installer.nsi
 [[ "$(grep -c 'Call ShowRemovalRequired' installer.nsi)" == 2 ]]
 # Регрессия прежней блокировки сохранённого состояния и scope удаления.
-! grep -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.nsi
+reject_match -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"' installer.nsi
-grep -Fq '!insertmacro RunNsisHelper --seed-nsis' installer.nsi
-! grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
+grep -Fq '!insertmacro RequireHelper --seed-nsis' installer.nsi
+reject_match -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
 # The same helper must check early and publish only after protected directories.
-grep -Fq '!insertmacro RunNsisHelper --prepare-nsis-install' installer.nsi
+grep -Fq '!insertmacro RequireHelper --prepare-nsis-install' installer.nsi
 grep -Fq 'FileReadUTF16LE $0 $HelperReason' installer.nsi
-grep -Fq 'См. $TEMP\WebAssistant-UpgradePreflight.log.' installer.nsi
-! grep -Fq 'CheckFreeInstallation' installer.nsi
-[[ "$(grep -c '!insertmacro CheckInstallation' installer.nsi)" == 4 ]]
-! grep -Fq 'CheckStatePaths' installer.nsi
+sed -n '/^Function SetHelperFailure$/,/^FunctionEnd$/p' installer.nsi |
+    grep -F '$HelperReason' | grep -Fq '$TEMP\WebAssistant-UpgradePreflight.log'
+reject_match -Fq 'CheckFreeInstallation' installer.nsi
+# Check boundaries, not the total number of calls.
+sed -n '/^Function \.onInit$/,/^FunctionEnd$/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+sed -n '/^Section "WebAssistant"$/,/^  \${If} \$InstallMode == 3/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+sed -n '/RequireHelper --prepare-nsis-install/,/EnsureStateDirectory/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+reject_match -Fq 'CheckStatePaths' installer.nsi
 grep -Fq -- '--stop-nsis' installer.nsi
 # The final check happens after SCM start, not only before publishing.
-sed -n '/net.exe" start WebAssistant/,/^failed:/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+sed -n '/net.exe" start WebAssistant/,/^  SetErrorLevel 0/p' installer.nsi | grep -Fq '!insertmacro RequireHelper --verify-nsis'
 grep -Fq '!insertmacro RunNsisHelper --inspect-nsis' installer.nsi
 grep -Fq '!insertmacro RunNsisHelper --upgrade-nsis' installer.nsi
 grep -Fq 'StrCpy $RemovalRequired 1' installer.nsi
 [[ "$(grep -c 'StrCpy $RemovalRequired 1' installer.nsi)" == 1 ]]
 grep -Fq 'Global\WebAssistant.NSIS.Install' installer.nsi
 grep -Fq '!insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update\.nsis-work-v2"' installer.nsi
-! grep -Fq 'File /oname=.nsis-work' installer.nsi
+reject_match -Fq 'File /oname=.nsis-work' installer.nsi
 grep -Fq 'WriteUninstaller "$INSTDIR.nsis-update\payload\uninstall.exe"' installer.nsi
 grep -Fq 'NsisManagedInventory' installer.nsi
 test -s app/.nsis-managed-files
@@ -171,12 +185,11 @@ while IFS=' ' read -r hash path; do
 done < app/.nsis-managed-files
 [[ "$(wc -l < app/.nsis-managed-files)" == 4 ]]
 test -s upgrade-metadata.txt
-grep -Fq '!insertmacro PrepareResidualRoot' installer.nsi
-grep -Fq -- '--prepare-nsis-install' installer.nsi
+sed -n '/^!macro RequireHelper /,/^!macroend/p' installer.nsi | grep -Fq '!insertmacro RunNsisHelper ${ACTION}'
 grep -Fq 'GetTempFileName $HelperRoot "$PROGRAMFILES64"' installer.nsi
-! grep -Fq '!insertmacro RequireAbsent "$INSTDIR"' installer.nsi
-! grep -iFq 'msiexec' installer.nsi
-! grep -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi
+reject_match -Fq '!insertmacro RequireAbsent "$INSTDIR"' installer.nsi
+reject_match -iFq 'msiexec' installer.nsi
+reject_match -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi
 if [[ "${MOCK_MODE:-}" == metadata ]]; then
     grep -Fxq -- 'Name "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}${U+24}INSTDIR ${U+24}${U+24}{WA_VERSION} ${U+24}${U+24}%PATH% ${U+24}${U+24}(^Name) ${U+24}${U+24}${U+24}${U+24} ${U+24}${U+24}\n \${U+24}\" конец\"' metadata.nsh
     grep -Fxq -- 'VIAddVersionKey /LANG=1049 "ProductName" "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}INSTDIR ${U+24}{WA_VERSION} ${U+24}%PATH% ${U+24}(^Name) ${U+24}${U+24} ${U+24}\n \${U+24}\" конец\"' metadata-version.nsh

@@ -6,6 +6,17 @@ namespace WebAssistant.CoreTests;
 
 public sealed class NsisUpgradeTests : IDisposable
 {
+    [Fact]
+    public void NsisShowsUserReasonEvenWhenDiagnosticPathContains1072()
+    {
+        var error = new UpgradePreflightException(@"path=C:\data\1072") { UserMessage = "Проверьте доступ." };
+        Assert.Equal(error.UserMessage, WebAssistant.UpgradePreflight.Program.NsisReason(error));
+        var recovery = new AggregateException("Откат", error);
+        var message = WebAssistant.UpgradePreflight.Program.NsisReason(recovery);
+        Assert.Contains("Восстановление не завершено", message);
+        Assert.DoesNotContain("1072", message);
+    }
+
     [Theory]
     [InlineData(false, false, false, null, "0.3.122", (int)NsisInstallMode.Clean)]
     [InlineData(false, true, false, null, "0.3.122", (int)NsisInstallMode.RemoveMsi)]
@@ -100,6 +111,36 @@ public sealed class NsisUpgradeTests : IDisposable
         Assert.Throws<UpgradePreflightException>(() => NsisPayloadSwap.Restore(root, staged, previous));
         Assert.False(Directory.Exists(root));
         Assert.Equal("old bytes", File.ReadAllText(Path.Combine(previous, "old.dll")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PendingSettingsSurviveRepeatedChecksAndPublicationCollision(bool example)
+    {
+        Directory.CreateDirectory(sandbox);
+        var config = Path.Combine(sandbox, "appsettings.json");
+        var sample = Path.Combine(sandbox, "appsettings.example.json");
+        var target = example ? sample : config;
+        var pending = target + ".nsis-update.tmp";
+        var source = Path.Combine(sandbox, "seed");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(config, "original");
+        File.WriteAllText(pending, "unknown");
+#pragma warning disable CA1416 // Pure file operations, also exercised on Linux.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var error = Assert.Throws<UpgradePreflightException>(() => NsisUpgrade.EnsureNoPendingSettings(config, sample));
+            Assert.Contains(pending, error.Message);
+            Assert.ThrowsAny<IOException>(() => NsisUpgrade.PublishFile(source, target, example));
+            Assert.Equal("unknown", File.ReadAllText(pending));
+            Assert.Equal("original", File.ReadAllText(config));
+            Assert.False(File.Exists(sample));
+            Assert.Single(Directory.GetFiles(sandbox, "*.tmp"));
+        }
+        File.Move(pending, pending + ".saved");
+        NsisUpgrade.EnsureNoPendingSettings(config, sample);
+#pragma warning restore CA1416
     }
 
     [Fact]
@@ -299,8 +340,14 @@ public sealed class NsisStateFilePublicationTests
             Assert.Contains("state-acl code=dangerous-allow", error.Message);
             Assert.Contains("mask=0x00000116", error.Message);
             Assert.Contains("inherited=True", error.Message);
-            Assert.Contains("ProgramData сохраняется", error.Message);
-            Assert.Contains("из резервной копии", error.Message);
+            var message = WebAssistant.UpgradePreflight.Program.NsisReason(error);
+            Assert.Contains("доступ", message);
+            Assert.Contains("Не удаляйте", message);
+            Assert.Contains("администратору", message);
+            Assert.DoesNotContain(state, message);
+            Assert.DoesNotContain("S-1-", message);
+            Assert.DoesNotContain("0x", message);
+            Assert.DoesNotContain("state-acl", message);
             Assert.Equal(before, paths.Select(path => AclOf(path)).ToArray());
             Assert.All(files, file => Assert.Equal("{}", File.ReadAllText(file)));
         }, TrustedDirectory + "(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)");

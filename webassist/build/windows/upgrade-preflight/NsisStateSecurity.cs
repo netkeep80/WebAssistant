@@ -154,22 +154,14 @@ internal static class NsisStateSecurity
         return futureChildren && (flags & inheritance) != 0 && sid != "S-1-3-0";
     }
 
-    private static UpgradePreflightException Failure(string path, string code, string details)
-    {
-        var reason = code switch
+    private static UpgradePreflightException Failure(string path, string code, string details) =>
+        new($"state-acl code={code} path={path} {details}")
         {
-            "untrusted-owner" => "Не подтверждён доверенный владелец.",
-            "dangerous-allow" => "Обнаружено разрешение изменения или подмены непривилегированным субъектом.",
-            "read-failed" => "Не удалось прочитать права или атрибуты объекта.",
-            "null-dacl" => "Нет ограничивающего списка прав.",
-            "invalid-path" => "Недопустимый тип объекта или ссылка.",
-            "missing" => "Отсутствует обязательный объект.",
-            _ => "Неподдерживаемая структура прав."
+            UserMessage = (code switch
+            {
+                "dangerous-allow" or "null-dacl" => "Права доступа к папке с настройками и данными небезопасны.",
+                "missing" => "Не найдена папка с настройками или данными.",
+                _ => "Не удалось проверить безопасность настроек и данных."
+            }) + " Не удаляйте программу и её данные. Передайте журнал администратору."
         };
-        return new($"Не подтверждена безопасность папки настроек и данных: {path}. {reason} " +
-            "Права автоматически не исправляются. Сохраните данные и журнал, обратитесь к администратору. " +
-            "Для старой тестовой установки после завершения восстановления: штатное удаление, сохранение старого каталога WebAssistant отдельно, чистая установка и восстановление из резервной копии (см. руководство). " +
-            "Простое удаление не исправляет ACL: ProgramData сохраняется. Не удаляйте данные или незавершённую транзакцию. " +
-            $"state-acl code={code} {details}");
-    }
 }

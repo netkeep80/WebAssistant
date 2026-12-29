@@ -14,8 +14,10 @@ internal static class Program
             return 1;
         }
 
-        if (args.Length == 2 && args[0] is "--inspect-nsis" or "--upgrade-nsis" or "--seed-nsis")
+        if (args.Length > 0 && args[0] is "--inspect-nsis" or "--prepare-nsis-install" or
+            "--seed-nsis" or "--verify-nsis" or "--upgrade-nsis")
         {
+            if (args.Length != 2) return 1;
             try
             {
                 return await NsisUpgrade.RunAsync(args[0], args[1]);
@@ -23,28 +25,6 @@ internal static class Program
             catch (Exception exception)
             {
                 var message = $"nsis-upgrade-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
-                Console.Error.WriteLine(message);
-                TryWriteDiagnostic(message);
-                TryWriteNsisReason(exception);
-                return 1;
-            }
-        }
-
-        if (args.Length != 0 && args[0] == "--prepare-nsis-install")
-        {
-            if (args.Length != 1 && (args.Length != 2 || NsisUpgradeDecision.ParseVersion(args[1]) is null))
-                return 1;
-            try
-            {
-                var backup = NsisResidualInstall.Prepare();
-                var message = backup is null ? "nsis-prepare-pass root=absent" : $"nsis-prepare-pass preserved={backup}";
-                Console.WriteLine(message);
-                TryWriteDiagnostic(message);
-                return 0;
-            }
-            catch (Exception exception)
-            {
-                var message = $"nsis-prepare-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
                 Console.Error.WriteLine(message);
                 TryWriteDiagnostic(message);
                 TryWriteNsisReason(exception);
@@ -102,17 +82,22 @@ internal static class Program
         }
     }
 
+    internal static string NsisReason(Exception exception) => exception switch
+    {
+        AggregateException => "Восстановление не завершено. Не удаляйте файлы. Передайте журнал администратору.",
+        UpgradePreflightException { UserMessage: { } reason } => reason,
+        _ when exception.Message.Contains("1072", StringComparison.Ordinal) =>
+            "Удаление прежней службы ещё не завершено. Закройте окно служб и повторите установку.",
+        _ => Sanitize(exception.Message)
+    };
+
     private static void TryWriteNsisReason(Exception exception)
     {
         try
         {
-            var reason = !exception.Message.Contains("state-acl code=", StringComparison.Ordinal) &&
-                exception.Message.Contains("1072", StringComparison.Ordinal)
-                ? "Удаление прежней службы ещё не завершено (SCM 1072). Закройте окно служб и повторите установку."
-                : Sanitize(exception.Message);
             using var output = new StreamWriter(new FileStream(Path.Combine(AppContext.BaseDirectory, "reason.txt"),
                 FileMode.CreateNew, FileAccess.Write), System.Text.Encoding.Unicode);
-            output.WriteLine(reason);
+            output.Write(NsisReason(exception));
         }
         catch { /* diagnostic fallback is the existing TEMP log */ }
     }

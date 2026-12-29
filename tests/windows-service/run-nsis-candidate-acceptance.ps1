@@ -129,6 +129,7 @@ function Invoke-ExactInstaller {
         throw 'Неверная идентичность SCM ImagePath/display name/description.'
     }
     if (-not $SkipServiceAcceptance) {
+        Assert-RunningVersion $ExpectedVersion
         & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $ExpectedVersion
     }
 }
@@ -336,6 +337,32 @@ try {
     if ($stateWasAbsent -and -not @(Get-ChildItem -LiteralPath $state -Force).Count) { [IO.Directory]::Delete($state) }
 }
 Write-Host 'NSIS_ACL_CLEAN_REFUSAL_NATIVE=PASS'
+
+# Simulate a clean seed interrupted before publication. No prior journal proves ownership.
+if ($stateWasAbsent) {
+    $configDir = Split-Path -Parent $config
+    New-Item -ItemType Directory -Path $state | Out-Null
+    Set-Acl -LiteralPath $state -AclObject $beforeStateAcl
+    New-Item -ItemType Directory -Path $configDir | Out-Null
+    foreach ($target in @($config, $example)) {
+        $pending = "$target.nsis-update.tmp"
+        $stream = [IO.File]::Open($pending, 'CreateNew', 'Write', 'None')
+        try { $stream.WriteByte(42) } finally { $stream.Dispose() }
+        $pendingHash = Hash-File $pending
+        for ($i = 0; $i -lt 2; $i++) {
+            $lines = @(Invoke-RefusalEvidence)
+            if (-not ($lines -match 'nsis-config-temp') -or (Hash-File $pending) -cne $pendingHash) {
+                throw 'Отказ не подтверждён или изменился временный файл.'
+            }
+            Assert-ResidualUnchanged
+            Assert-NoWork
+        }
+        [IO.File]::Delete($pending)
+    }
+    [IO.Directory]::Delete($configDir)
+    [IO.Directory]::Delete($state)
+    Write-Host 'NSIS_INTERRUPTED_SEED_FIXTURE=PASS'
+} else { Write-Host 'NSIS_INTERRUPTED_SEED_FIXTURE=NOT_RUN' }
 
 Invoke-ExactInstaller
 $backups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | Where-Object { $_.FullName -notin $beforeBackups })

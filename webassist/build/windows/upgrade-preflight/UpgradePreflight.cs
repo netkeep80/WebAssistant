@@ -8,6 +8,8 @@ internal sealed record UpgradePreflightPolicy(
 
 internal sealed class UpgradePreflightException : Exception
 {
+    internal string? UserMessage { get; init; }
+
     internal UpgradePreflightException(string message)
         : base(message)
     {

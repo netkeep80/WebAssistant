@@ -167,6 +167,13 @@ Var HelperReason
   !insertmacro RemoveDirectory "$HelperRoot"
 !macroend
 
+Function SetHelperFailure
+  ${If} $HelperReason == ""
+    StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
+  ${EndIf}
+  StrCpy $FailureReason "$HelperReason$\r$\n$\r$\nЖурнал: $TEMP\WebAssistant-UpgradePreflight.log"
+FunctionEnd
+
 Function InspectInstallation
   StrCpy $RemovalRequired 0
   StrCpy $RemovalName $ProductDisplayName
@@ -178,11 +185,7 @@ Function InspectInstallation
     StrCpy $FailureReason "Подтверждена установка MSI/Burn."
   ${ElseIf} $InstallMode != 0
   ${AndIf} $InstallMode != 3
-    ReadRegStr $0 HKLM "${ARP}" "DisplayVersion"
-    ${If} $HelperReason == ""
-      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
-    ${EndIf}
-    StrCpy $FailureReason "$HelperReason$\r$\nУстановлено: $0; запрошено: ${WA_VERSION}.$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
+    Call SetHelperFailure
   ${EndIf}
   Return
 failed:
@@ -197,13 +200,10 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-!macro PrepareResidualRoot
-  !insertmacro RunNsisHelper --prepare-nsis-install
+!macro RequireHelper ACTION
+  !insertmacro RunNsisHelper ${ACTION}
   ${If} $HelperExit != 0
-    ${If} $HelperReason == ""
-      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
-    ${EndIf}
-    StrCpy $FailureReason "$HelperReason$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
+    Call SetHelperFailure
     Goto failed
   ${EndIf}
 !macroend
@@ -250,7 +250,7 @@ failed:
   ${If} $RemovalRequired == 1
     Call ShowRemovalRequired
   ${Else}
-    MessageBox MB_OK|MB_ICONSTOP "Установка не может начаться.$\r$\n$FailureReason" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Не удалось начать установку «$ProductDisplayName».$\r$\n$\r$\n$FailureReason" /SD IDOK
   ${EndIf}
   Abort
 FunctionEnd
@@ -281,14 +281,16 @@ Section "WebAssistant"
     IfErrors failed
     !insertmacro RunNsisHelper --upgrade-nsis
     ${If} $HelperExit != 0
-      StrCpy $FailureReason "$HelperReason$\r$\n$FailureReason"
+      ${If} $HelperReason != ""
+        Call SetHelperFailure
+      ${EndIf}
       Goto failed
     ${EndIf}
     DetailPrint "Неизвестные прежние файлы сохранены при необходимости. Путь указан в WebAssistant-UpgradePreflight.log в TEMP."
     SetErrorLevel 0
     Goto done
   ${EndIf}
-  !insertmacro PrepareResidualRoot
+  !insertmacro RequireHelper --prepare-nsis-install
   ; После подготовки каталог должен быть свободен; CreateProtectedDirectory не принимает существующий объект.
   !insertmacro CheckInstallation
   ${If} $InstallMode != 0
@@ -299,14 +301,7 @@ Section "WebAssistant"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"
-  !insertmacro RunNsisHelper --seed-nsis
-  ${If} $HelperExit != 0
-    ${If} $HelperReason == ""
-      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
-    ${EndIf}
-    StrCpy $FailureReason "$HelperReason$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
-    Goto failed
-  ${EndIf}
+  !insertmacro RequireHelper --seed-nsis
   !insertmacro CreateProtectedDirectory "$INSTDIR" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
   ClearErrors
   SetOutPath "$INSTDIR"
@@ -367,12 +362,8 @@ Section "WebAssistant"
   ${If} $0 != 0
     Goto failed
   ${EndIf}
-  ; Проверяем постусловие уже установленной службы: runtime мог создать
-  ; маркер и журналы. Тот же помощник, что используется при обновлении.
-  !insertmacro CheckInstallation
-  ${If} $InstallMode != 3
-    Goto failed
-  ${EndIf}
+  ; Подтвердить версию, ответ запущенной службы и права созданных ею файлов.
+  !insertmacro RequireHelper --verify-nsis
   SetErrorLevel 0
   Goto done
 failed:
@@ -381,7 +372,7 @@ failed:
   ${If} $RemovalRequired == 1
     Call ShowRemovalRequired
   ${Else}
-    MessageBox MB_OK|MB_ICONSTOP "Ошибка установки.$\r$\n$FailureReason" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Ошибка установки «$ProductDisplayName».$\r$\n$\r$\n$FailureReason" /SD IDOK
   ${EndIf}
   Abort
 done:
