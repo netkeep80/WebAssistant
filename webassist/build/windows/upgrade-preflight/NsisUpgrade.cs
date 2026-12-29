@@ -69,7 +69,7 @@ internal sealed class NsisUpgrade
                     self.PublishSettings(AppContext.BaseDirectory);
                     return 0;
                 case "--verify-nsis":
-                    Require(mode == NsisInstallMode.Upgrade && Equal(InstalledVersion(), version),
+                    Require(mode == NsisInstallMode.Upgrade && Equal(self.InstalledVersion(), version),
                         "Не удалось подтвердить установленную версию.");
                     await self.VerifyHealthAsync(version);
                     self.CheckState();
