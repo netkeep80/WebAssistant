@@ -6,6 +6,17 @@ namespace WebAssistant.CoreTests;
 
 public sealed class NsisUpgradeTests : IDisposable
 {
+    [Fact]
+    public void NsisShowsUserReasonEvenWhenDiagnosticPathContains1072()
+    {
+        var error = new UpgradePreflightException(@"path=C:\data\1072") { UserMessage = "Проверьте доступ." };
+        Assert.Equal(error.UserMessage, WebAssistant.UpgradePreflight.Program.NsisReason(error));
+        var recovery = new AggregateException("Откат", error);
+        var message = WebAssistant.UpgradePreflight.Program.NsisReason(recovery);
+        Assert.Contains("Восстановление не завершено", message);
+        Assert.DoesNotContain("1072", message);
+    }
+
     [Theory]
     [InlineData(false, false, false, null, "0.3.122", (int)NsisInstallMode.Clean)]
     [InlineData(false, true, false, null, "0.3.122", (int)NsisInstallMode.RemoveMsi)]
@@ -299,8 +310,14 @@ public sealed class NsisStateFilePublicationTests
             Assert.Contains("state-acl code=dangerous-allow", error.Message);
             Assert.Contains("mask=0x00000116", error.Message);
             Assert.Contains("inherited=True", error.Message);
-            Assert.Contains("ProgramData сохраняется", error.Message);
-            Assert.Contains("из резервной копии", error.Message);
+            var message = WebAssistant.UpgradePreflight.Program.NsisReason(error);
+            Assert.Contains("доступ", message);
+            Assert.Contains("Не удаляйте", message);
+            Assert.Contains("администратору", message);
+            Assert.DoesNotContain(state, message);
+            Assert.DoesNotContain("S-1-", message);
+            Assert.DoesNotContain("0x", message);
+            Assert.DoesNotContain("state-acl", message);
             Assert.Equal(before, paths.Select(path => AclOf(path)).ToArray());
             Assert.All(files, file => Assert.Equal("{}", File.ReadAllText(file)));
         }, TrustedDirectory + "(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)");

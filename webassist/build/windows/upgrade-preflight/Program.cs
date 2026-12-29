@@ -102,17 +102,22 @@ internal static class Program
         }
     }
 
+    internal static string NsisReason(Exception exception) => exception switch
+    {
+        AggregateException => "Восстановление не завершено. Не удаляйте файлы. Передайте журнал администратору.",
+        UpgradePreflightException { UserMessage: { } reason } => reason,
+        _ when exception.Message.Contains("1072", StringComparison.Ordinal) =>
+            "Удаление прежней службы ещё не завершено. Закройте окно служб и повторите установку.",
+        _ => Sanitize(exception.Message)
+    };
+
     private static void TryWriteNsisReason(Exception exception)
     {
         try
         {
-            var reason = !exception.Message.Contains("state-acl code=", StringComparison.Ordinal) &&
-                exception.Message.Contains("1072", StringComparison.Ordinal)
-                ? "Удаление прежней службы ещё не завершено (SCM 1072). Закройте окно служб и повторите установку."
-                : Sanitize(exception.Message);
             using var output = new StreamWriter(new FileStream(Path.Combine(AppContext.BaseDirectory, "reason.txt"),
                 FileMode.CreateNew, FileAccess.Write), System.Text.Encoding.Unicode);
-            output.WriteLine(reason);
+            output.Write(NsisReason(exception));
         }
         catch { /* diagnostic fallback is the existing TEMP log */ }
     }

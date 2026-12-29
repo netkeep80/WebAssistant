@@ -167,6 +167,13 @@ Var HelperReason
   !insertmacro RemoveDirectory "$HelperRoot"
 !macroend
 
+Function SetHelperFailure
+  ${If} $HelperReason == ""
+    StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
+  ${EndIf}
+  StrCpy $FailureReason "$HelperReason$\r$\n$\r$\nЖурнал: $TEMP\WebAssistant-UpgradePreflight.log"
+FunctionEnd
+
 Function InspectInstallation
   StrCpy $RemovalRequired 0
   StrCpy $RemovalName $ProductDisplayName
@@ -178,11 +185,7 @@ Function InspectInstallation
     StrCpy $FailureReason "Подтверждена установка MSI/Burn."
   ${ElseIf} $InstallMode != 0
   ${AndIf} $InstallMode != 3
-    ReadRegStr $0 HKLM "${ARP}" "DisplayVersion"
-    ${If} $HelperReason == ""
-      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
-    ${EndIf}
-    StrCpy $FailureReason "$HelperReason$\r$\nУстановлено: $0; запрошено: ${WA_VERSION}.$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
+    Call SetHelperFailure
   ${EndIf}
   Return
 failed:
@@ -200,10 +203,7 @@ FunctionEnd
 !macro PrepareResidualRoot
   !insertmacro RunNsisHelper --prepare-nsis-install
   ${If} $HelperExit != 0
-    ${If} $HelperReason == ""
-      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
-    ${EndIf}
-    StrCpy $FailureReason "$HelperReason$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
+    Call SetHelperFailure
     Goto failed
   ${EndIf}
 !macroend
@@ -250,7 +250,7 @@ failed:
   ${If} $RemovalRequired == 1
     Call ShowRemovalRequired
   ${Else}
-    MessageBox MB_OK|MB_ICONSTOP "Установка не может начаться.$\r$\n$FailureReason" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Не удалось начать установку «$ProductDisplayName».$\r$\n$\r$\n$FailureReason" /SD IDOK
   ${EndIf}
   Abort
 FunctionEnd
@@ -281,7 +281,9 @@ Section "WebAssistant"
     IfErrors failed
     !insertmacro RunNsisHelper --upgrade-nsis
     ${If} $HelperExit != 0
-      StrCpy $FailureReason "$HelperReason$\r$\n$FailureReason"
+      ${If} $HelperReason != ""
+        Call SetHelperFailure
+      ${EndIf}
       Goto failed
     ${EndIf}
     DetailPrint "Неизвестные прежние файлы сохранены при необходимости. Путь указан в WebAssistant-UpgradePreflight.log в TEMP."
@@ -301,10 +303,7 @@ Section "WebAssistant"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"
   !insertmacro RunNsisHelper --seed-nsis
   ${If} $HelperExit != 0
-    ${If} $HelperReason == ""
-      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
-    ${EndIf}
-    StrCpy $FailureReason "$HelperReason$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
+    Call SetHelperFailure
     Goto failed
   ${EndIf}
   !insertmacro CreateProtectedDirectory "$INSTDIR" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
@@ -381,7 +380,7 @@ failed:
   ${If} $RemovalRequired == 1
     Call ShowRemovalRequired
   ${Else}
-    MessageBox MB_OK|MB_ICONSTOP "Ошибка установки.$\r$\n$FailureReason" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Ошибка установки «$ProductDisplayName».$\r$\n$\r$\n$FailureReason" /SD IDOK
   ${EndIf}
   Abort
 done:
