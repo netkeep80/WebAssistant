@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
-using Microsoft.Win32;
 
 namespace WebAssistant.UpgradePreflight;
 
@@ -13,52 +12,6 @@ internal static class NsisResidualInstall
     // and netkeep80.WebAssistant.Bundle. Same Ids in historical v0.3.21.
     internal const string MsiUpgradeCode = "{4E052CFF-105F-569B-BF3D-38CDC1578C02}";
     internal const string BundleUpgradeCode = "{4A3A85DA-5079-5751-BEA4-EB726EC30D60}";
-    private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-
-    [SupportedOSPlatform("windows")]
-    internal static string? Prepare()
-    {
-        if (!Environment.Is64BitProcess || !Environment.Is64BitOperatingSystem)
-            throw new UpgradePreflightException("NSIS preparation requires Windows x64.");
-
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WebAssistant");
-        var state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "WebAssistant", "config");
-        AssertNoOwner(root);
-        NsisStateSecurity.Check(Path.GetDirectoryName(state)!, allowMissingDirectories: true);
-        AssertNoProductProcesses(root);
-        return PreserveRoot(root, state);
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void AssertNoOwner(string root)
-    {
-        if (new WindowsUpgradeEnvironment().TryGetWebAssistantService() is not null)
-            throw new UpgradePreflightException("WebAssistant service still exists.");
-
-        // ERROR_NO_MORE_ITEMS is the only result that proves no related MSI product.
-        var code = MsiEnumRelatedProductsW(MsiUpgradeCode, 0, 0, new StringBuilder(39));
-        if (code != 259)
-            throw new UpgradePreflightException($"Related MSI product present or query failed: {code}.");
-
-        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        {
-            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-            using var uninstall = machine.OpenSubKey(UninstallKey);
-            if (uninstall is null)
-                continue;
-            foreach (var name in uninstall.GetSubKeyNames())
-            {
-                using var entry = uninstall.OpenSubKey(name);
-                if (entry is null)
-                    continue;
-                if (name.Equals("WebAssistant.NSIS", StringComparison.OrdinalIgnoreCase) ||
-                    IsBundleOwner(entry.GetValue("BundleUpgradeCode")) ||
-                    IsInstallRoot(entry.GetValue("InstallLocation") as string, root))
-                    throw new UpgradePreflightException("Previous WebAssistant installer registration still exists.");
-            }
-        }
-    }
 
     internal static bool IsBundleOwner(object? value)
     {

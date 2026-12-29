@@ -130,7 +130,7 @@ grep -Eq '^[[:space:]]+File "config\\appsettings.example.json"$' installer.nsi
 # IntOp returns decimal text; the directory kind literal is hexadecimal.
 grep -Fxq '    ${If} $2 <> ${KIND}' installer.nsi
 reject_match -Fq '${If} $2 != ${KIND}' installer.nsi
-sed -n '/^Function .onInit$/,/^FunctionEnd$/p' installer.nsi |
+sed -n '/^Function \.onInit$/,/^FunctionEnd$/p' installer.nsi |
     grep -F 'MessageBox MB_OK|MB_ICONSTOP' | grep -F '«$ProductDisplayName»' | grep -Fq '$FailureReason'
 grep -Fq 'StrCpy $ProductDisplayName $R3' installer.nsi
 grep -Fq 'StrCpy $RemovalName $ProductDisplayName' installer.nsi
@@ -154,19 +154,22 @@ reject_match -Fq '!insertmacro RequireAbsent "$APPDATA\WebAssistant"' installer.
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"' installer.nsi
-grep -Fq '!insertmacro RunNsisHelper --seed-nsis' installer.nsi
+grep -Fq '!insertmacro RequireHelper --seed-nsis' installer.nsi
 reject_match -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
 # The same helper must check early and publish only after protected directories.
-grep -Fq '!insertmacro RunNsisHelper --prepare-nsis-install' installer.nsi
+grep -Fq '!insertmacro RequireHelper --prepare-nsis-install' installer.nsi
 grep -Fq 'FileReadUTF16LE $0 $HelperReason' installer.nsi
 sed -n '/^Function SetHelperFailure$/,/^FunctionEnd$/p' installer.nsi |
     grep -F '$HelperReason' | grep -Fq '$TEMP\WebAssistant-UpgradePreflight.log'
 reject_match -Fq 'CheckFreeInstallation' installer.nsi
-[[ "$(grep -c '!insertmacro CheckInstallation' installer.nsi)" == 4 ]]
+# Check boundaries, not the total number of calls.
+sed -n '/^Function \.onInit$/,/^FunctionEnd$/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+sed -n '/^Section "WebAssistant"$/,/^  \${If} \$InstallMode == 3/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+sed -n '/RequireHelper --prepare-nsis-install/,/EnsureStateDirectory/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
 reject_match -Fq 'CheckStatePaths' installer.nsi
 grep -Fq -- '--stop-nsis' installer.nsi
 # The final check happens after SCM start, not only before publishing.
-sed -n '/net.exe" start WebAssistant/,/^failed:/p' installer.nsi | grep -Fq '!insertmacro CheckInstallation'
+sed -n '/net.exe" start WebAssistant/,/^  SetErrorLevel 0/p' installer.nsi | grep -Fq '!insertmacro RequireHelper --verify-nsis'
 grep -Fq '!insertmacro RunNsisHelper --inspect-nsis' installer.nsi
 grep -Fq '!insertmacro RunNsisHelper --upgrade-nsis' installer.nsi
 grep -Fq 'StrCpy $RemovalRequired 1' installer.nsi
@@ -182,8 +185,7 @@ while IFS=' ' read -r hash path; do
 done < app/.nsis-managed-files
 [[ "$(wc -l < app/.nsis-managed-files)" == 4 ]]
 test -s upgrade-metadata.txt
-grep -Fq '!insertmacro PrepareResidualRoot' installer.nsi
-grep -Fq -- '--prepare-nsis-install' installer.nsi
+sed -n '/^!macro RequireHelper /,/^!macroend/p' installer.nsi | grep -Fq '!insertmacro RunNsisHelper ${ACTION}'
 grep -Fq 'GetTempFileName $HelperRoot "$PROGRAMFILES64"' installer.nsi
 reject_match -Fq '!insertmacro RequireAbsent "$INSTDIR"' installer.nsi
 reject_match -iFq 'msiexec' installer.nsi

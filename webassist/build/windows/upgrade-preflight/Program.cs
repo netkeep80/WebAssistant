@@ -14,8 +14,10 @@ internal static class Program
             return 1;
         }
 
-        if (args.Length == 2 && args[0] is "--inspect-nsis" or "--upgrade-nsis" or "--seed-nsis")
+        if (args.Length > 0 && args[0] is "--inspect-nsis" or "--prepare-nsis-install" or
+            "--seed-nsis" or "--verify-nsis" or "--upgrade-nsis")
         {
+            if (args.Length != 2) return 1;
             try
             {
                 return await NsisUpgrade.RunAsync(args[0], args[1]);
@@ -23,28 +25,6 @@ internal static class Program
             catch (Exception exception)
             {
                 var message = $"nsis-upgrade-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
-                Console.Error.WriteLine(message);
-                TryWriteDiagnostic(message);
-                TryWriteNsisReason(exception);
-                return 1;
-            }
-        }
-
-        if (args.Length != 0 && args[0] == "--prepare-nsis-install")
-        {
-            if (args.Length != 1 && (args.Length != 2 || NsisUpgradeDecision.ParseVersion(args[1]) is null))
-                return 1;
-            try
-            {
-                var backup = NsisResidualInstall.Prepare();
-                var message = backup is null ? "nsis-prepare-pass root=absent" : $"nsis-prepare-pass preserved={backup}";
-                Console.WriteLine(message);
-                TryWriteDiagnostic(message);
-                return 0;
-            }
-            catch (Exception exception)
-            {
-                var message = $"nsis-prepare-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
                 Console.Error.WriteLine(message);
                 TryWriteDiagnostic(message);
                 TryWriteNsisReason(exception);

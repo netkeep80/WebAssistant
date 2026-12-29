@@ -113,6 +113,36 @@ public sealed class NsisUpgradeTests : IDisposable
         Assert.Equal("old bytes", File.ReadAllText(Path.Combine(previous, "old.dll")));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PendingSettingsSurviveRepeatedChecksAndPublicationCollision(bool example)
+    {
+        Directory.CreateDirectory(sandbox);
+        var config = Path.Combine(sandbox, "appsettings.json");
+        var sample = Path.Combine(sandbox, "appsettings.example.json");
+        var target = example ? sample : config;
+        var pending = target + ".nsis-update.tmp";
+        var source = Path.Combine(sandbox, "seed");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(config, "original");
+        File.WriteAllText(pending, "unknown");
+#pragma warning disable CA1416 // Pure file operations, also exercised on Linux.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var error = Assert.Throws<UpgradePreflightException>(() => NsisUpgrade.EnsureNoPendingSettings(config, sample));
+            Assert.Contains(pending, error.Message);
+            Assert.ThrowsAny<IOException>(() => NsisUpgrade.PublishFile(source, target, example));
+            Assert.Equal("unknown", File.ReadAllText(pending));
+            Assert.Equal("original", File.ReadAllText(config));
+            Assert.False(File.Exists(sample));
+            Assert.Single(Directory.GetFiles(sandbox, "*.tmp"));
+        }
+        File.Move(pending, pending + ".saved");
+        NsisUpgrade.EnsureNoPendingSettings(config, sample);
+#pragma warning restore CA1416
+    }
+
     [Fact]
     public void RestoringEqualExampleDoesNotReplaceIt()
     {

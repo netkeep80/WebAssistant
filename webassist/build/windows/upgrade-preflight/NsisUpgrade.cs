@@ -48,25 +48,38 @@ internal sealed class NsisUpgrade
         var self = new NsisUpgrade();
         using (self.machine)
         {
-            if (command == "--inspect-nsis")
+            if (command == "--inspect-nsis") await self.RecoverAsync();
+            var mode = self.Inspect(version);
+            switch (command)
             {
-                await self.RecoverAsync();
-                var mode = self.Inspect(version);
-                if (mode is NsisInstallMode.Clean or NsisInstallMode.Upgrade)
-                    self.CheckState(allowMissingDirectories: mode == NsisInstallMode.Clean);
-                return (int)mode;
+                case "--inspect-nsis":
+                    if (mode is NsisInstallMode.Clean or NsisInstallMode.Upgrade)
+                        self.CheckBeforeInstall(allowMissingDirectories: mode == NsisInstallMode.Clean);
+                    return (int)mode;
+                case "--prepare-nsis-install":
+                    Require(mode == NsisInstallMode.Clean, "Владелец изменился перед подготовкой.");
+                    self.CheckBeforeInstall(allowMissingDirectories: true);
+                    NsisResidualInstall.AssertNoProductProcesses(self.root);
+                    var backup = NsisResidualInstall.PreserveRoot(self.root, Path.GetDirectoryName(self.Config)!);
+                    Program.TryWriteDiagnostic(backup is null ? "nsis-prepare-pass root=absent" : $"nsis-prepare-pass preserved={backup}");
+                    return 0;
+                case "--seed-nsis":
+                    Require(mode == NsisInstallMode.Clean, "Владелец изменился перед установкой.");
+                    self.CheckBeforeInstall();
+                    self.PublishSettings(AppContext.BaseDirectory);
+                    return 0;
+                case "--verify-nsis":
+                    Require(mode == NsisInstallMode.Upgrade && Equal(InstalledVersion(), version),
+                        "Не удалось подтвердить установленную версию.");
+                    await self.VerifyHealthAsync(version);
+                    self.CheckState();
+                    return 0;
+                case "--upgrade-nsis":
+                    Require(mode == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
+                    break;
+                default:
+                    throw new UpgradePreflightException("Неизвестная операция установки.");
             }
-            if (command == "--seed-nsis")
-            {
-                Require(self.Inspect(version) == NsisInstallMode.Clean, "Владелец изменился перед установкой.");
-                self.CheckState();
-                if (!Exists(self.Config))
-                    PublishFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), self.Config, replace: false);
-                PublishFile(Path.Combine(AppContext.BaseDirectory, "appsettings.example.json"), self.Example, replace: true);
-                self.CheckState();
-                return 0;
-            }
-            Require(self.Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
             try
             {
                 await self.ApplyAsync(version);
@@ -111,7 +124,7 @@ internal sealed class NsisUpgrade
                 if (owner is null) continue;
                 if (name.Equals("WebAssistant.NSIS", StringComparison.OrdinalIgnoreCase))
                 {
-                    conflict |= view != RegistryView.Registry64;
+                    conflict |= !nsis || view != RegistryView.Registry64;
                     continue;
                 }
                 if (NsisResidualInstall.IsBundleOwner(owner.GetValue("BundleUpgradeCode"))) msi = true;
@@ -154,12 +167,19 @@ internal sealed class NsisUpgrade
         return mode;
     }
 
+    private void PublishSettings(string source)
+    {
+        if (!Exists(Config)) PublishFile(Path.Combine(source, "appsettings.json"), Config, replace: false);
+        PublishFile(Path.Combine(source, "appsettings.example.json"), Example, replace: true);
+        CheckState();
+    }
+
     private async Task ApplyAsync(string version)
     {
         Trace($"preflight version={version}");
         CheckWork();
         Require(!File.Exists(Journal) && !Directory.Exists(Previous), "Обнаружена незавершённая транзакция.");
-        CheckTree(Payload);
+        CheckPath(Payload, directory: true); // CheckWork already checked the complete tree.
         Require(Directory.Exists(root), "Отсутствует прежний программный каталог; требуется диагностика.");
         var inventory = NsisPayloadSwap.ReadInventory(Payload, Manifest);
         var actualFiles = Directory.EnumerateFiles(Payload, "*", SearchOption.AllDirectories)
@@ -182,7 +202,6 @@ internal sealed class NsisUpgrade
         using var arp = machine.OpenSubKey(Arp, writable: true)!;
         using var scm = machine.OpenSubKey(Service)!;
         var oldExample = Exists(Example);
-        Require(!Exists(Config + ".nsis-update.tmp") && !Exists(Example + ".nsis-update.tmp"), "Занято имя временного файла конфигурации.");
         var seedExample = Path.Combine(Work, "appsettings.example.json");
         CheckPath(seedExample, directory: false);
         CheckPath(Path.Combine(Work, "appsettings.json"), directory: false);
@@ -207,7 +226,7 @@ internal sealed class NsisUpgrade
             StringValue(scm, "DisplayName"), StringValue(scm, "Description"),
             old.State == ServiceState.Running ? "1" : "0", oldExample ? "1" : "0", version,
             arp.GetValue(InventoryMarker) as string ?? "", Hash(Path.Combine(Payload, Manifest))]);
-        CheckState();
+        CheckBeforeInstall();
         // Flush the complete recovery record before any service/file/registry mutation.
         WriteFields(Journal, journal.ToFields());
         Trace($"begin from={journal.PreviousVersion} to={version} running={journal.WasRunning}");
@@ -223,9 +242,7 @@ internal sealed class NsisUpgrade
             NsisPayloadSwap.Activate(root, Payload, Previous);
             Trace($"activated version={version}");
             stage = "example";
-            if (!Exists(Config)) PublishFile(Path.Combine(Work, "appsettings.json"), Config, replace: false);
-            PublishFile(seedExample, Example, replace: true);
-            CheckState();
+            PublishSettings(Work);
             stage = "metadata";
             await SetServiceMetadataAsync(meta[0], meta[1]);
             stage = "start";
@@ -604,6 +621,12 @@ internal sealed class NsisUpgrade
             CleanupWork();
     }
 
+    private void CheckBeforeInstall(bool allowMissingDirectories = false)
+    {
+        CheckState(allowMissingDirectories);
+        EnsureNoPendingSettings(Config, Example);
+    }
+
     private void CheckState(bool allowMissingDirectories = false)
     {
         Trace($"state-acl-check missing-directories={allowMissingDirectories} journal={Exists(Journal)}");
@@ -657,6 +680,19 @@ internal sealed class NsisUpgrade
         catch (DirectoryNotFoundException) { return false; }
     }
     private static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexStringLower(SHA256.HashData(stream)); }
+    // Only rollback with a validated journal may remove a previous attempt’s temporary files.
+    private static string TempFor(string destination) => destination + ".nsis-update.tmp";
+
+    internal static void EnsureNoPendingSettings(string config, string example)
+    {
+        foreach (var destination in new[] { config, example })
+            if (Exists(TempFor(destination)))
+                throw new UpgradePreflightException($"nsis-config-temp path={TempFor(destination)}")
+                {
+                    UserMessage = "Найдены незавершённые файлы настроек. Не удаляйте их. Передайте журнал администратору."
+                };
+    }
+
     internal static void PublishFile(string source, string destination, bool replace)
     {
         CheckPath(source, directory: false);
@@ -664,11 +700,14 @@ internal sealed class NsisUpgrade
         // The old example may be shared for reading without delete access.
         // If already correct, replacing it is both unnecessary and unsafe.
         if (replace && Exists(destination) && Hash(source) == Hash(destination)) return;
-        var temp = destination + ".nsis-update.tmp";
-        Require(!Exists(temp), "Занято имя временного файла конфигурации.");
+        var temp = TempFor(destination);
+        // Open outside the cleanup block: a name collision never gives us ownership.
+        var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
-            File.Copy(source, temp, overwrite: false);
+            using (output)
+            using (var input = File.OpenRead(source))
+                input.CopyTo(output);
             if (replace && File.Exists(destination)) File.Replace(temp, destination, null);
             else File.Move(temp, destination);
         }
@@ -681,7 +720,7 @@ internal sealed class NsisUpgrade
     }
     private static void RemoveConfigTemp(string destination)
     {
-        var temp = destination + ".nsis-update.tmp";
+        var temp = TempFor(destination);
         CheckPath(temp, directory: false, missing: true);
         if (Exists(temp)) File.Delete(temp);
     }
