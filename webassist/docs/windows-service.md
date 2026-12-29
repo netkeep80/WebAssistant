@@ -7,7 +7,7 @@
 | GitLab | [NSIS](#обновление-nsis--nsis-кандидат), сборка под Linux | `<installerBaseName>-win-x64-nsis-<VERSION>.exe` |
 | Каноническая сборка WiX и испытания GitHub | `build\windows\package.bat` | `<installerBaseName>-win-x64-<VERSION>.exe` |
 
-При публичном значении по умолчанию имя продукта — `WebAssistant`. Основа имени берётся из метаданных, версия — из `VERSION`. У каждого EXE есть `.sha256` и `.provenance.json`. Внутренний MSI сборки WiX отдельно не устанавливают.
+При публичном значении по умолчанию файлы называются `WebAssistant-win-x64-nsis-<VERSION>.exe` и `WebAssistant-win-x64-<VERSION>.exe`. Основа имени берётся из метаданных, версия — из `VERSION`. У каждого EXE есть `.sha256` и `.provenance.json`. Внутренний MSI сборки WiX отдельно не устанавливают.
 
 ## Persistent-конфигурация Windows
 
