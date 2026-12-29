@@ -66,9 +66,9 @@ internal sealed class NsisUpgrade
                 self.CheckState();
                 return 0;
             }
+            Require(self.Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
             try
             {
-                Require(self.Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
                 await self.ApplyAsync(version);
             }
             catch

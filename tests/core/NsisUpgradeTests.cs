@@ -1,3 +1,4 @@
+using System.Security.AccessControl;
 using WebAssistant.UpgradePreflight;
 using Xunit;
 
@@ -247,5 +248,148 @@ public sealed class NsisUpgradeTests : IDisposable
     public void ContradictoryIdentityAlwaysBlocks()
     {
         Assert.Equal(NsisInstallMode.Blocked, NsisUpgradeDecision.Decide(true, false, true, "0.3.121", "0.3.122"));
+    }
+}
+
+// These are actual NTFS preconditions for NSIS file publication, exercised by
+// the existing Windows FilePublicationTests CI selection. No product paths,
+// registry, service, or pre-existing ACL are changed.
+public sealed class NsisStateFilePublicationTests
+{
+    private const string TrustedDirectory = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    private const string TrustedFile = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
+    [Fact]
+    public void ProtectedChildrenAndInheritOnlyRootAllowPublication()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithState((parent, state) =>
+        {
+            SetDirectoryAcl(state, TrustedDirectory + "(A;OIIO;0x2;;;BU)");
+            var config = Path.Combine(state, "config");
+            SetDirectoryAcl(config, TrustedDirectory + "(A;OICIIO;FA;;;CO)");
+            var extra = Path.Combine(config, "appsettings.fixture.json");
+            File.WriteAllText(extra, "{}");
+            SetFileAcl(extra, TrustedFile + "(A;;FR;;;BU)");
+
+            // The unchanged v0.3.123 directory filter was also used for state.
+            // Reproduce its rejection of this same real, protected fixture.
+            var oldCheck = typeof(NsisUpgrade).GetMethod("CheckTrustedDirectory",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var oldFailure = Assert.Throws<System.Reflection.TargetInvocationException>(() => oldCheck.Invoke(null, [state]));
+            Assert.IsType<UpgradePreflightException>(oldFailure.InnerException);
+
+            var before = AclOf(state);
+            NsisStateSecurity.Check(state, allowMissingDirectories: false);
+            Assert.Equal(before, AclOf(state));
+            Assert.Equal("{}", File.ReadAllText(extra));
+        });
+    }
+
+    [Fact]
+    public void UnsafeExistingAndFutureFilesAreRejectedBeforePublication()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithState((parent, state) =>
+        {
+            var config = Path.Combine(state, "config");
+            var extra = Path.Combine(config, "appsettings.fixture.json");
+            File.WriteAllText(extra, "{}");
+            SetFileAcl(extra, TrustedFile + "(A;;0x2;;;BU)");
+            // Old check examined these directories, not the runtime file.
+            var oldCheck = typeof(NsisUpgrade).GetMethod("CheckTrustedDirectory",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            oldCheck.Invoke(null, [state]);
+            oldCheck.Invoke(null, [config]);
+            var before = AclOf(extra);
+            var error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
+            Assert.Contains("dangerous-allow", error.Message);
+            Assert.Contains(extra, error.Message);
+            Assert.Equal(before, AclOf(extra));
+            Assert.Equal("{}", File.ReadAllText(extra));
+
+            SetFileAcl(extra, TrustedFile);
+            SetDirectoryAcl(config, TrustedDirectory + "(A;OIIO;0x2;;;BU)");
+            // Protected existing file is now safe; a future one would not be.
+            error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
+            Assert.Contains("dangerous-allow", error.Message);
+            Assert.Contains(config, error.Message);
+
+            SetDirectoryAcl(config, TrustedDirectory);
+            SetDirectoryAcl(parent, TrustedDirectory + "(A;;0x40;;;BU)");
+            error = Assert.Throws<UpgradePreflightException>(() => NsisStateSecurity.Check(state, false));
+            Assert.Contains("dangerous-allow", error.Message);
+            Assert.Contains(parent, error.Message);
+        });
+    }
+
+    [Fact]
+    public void ExampleReplacementPreservesExistingDacl()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        WithState((parent, state) =>
+        {
+            var source = Path.Combine(parent, "seed.json");
+            File.WriteAllText(source, "new example");
+            var example = Path.Combine(state, "config", "appsettings.example.json");
+            File.WriteAllText(example, "old example");
+            SetFileAcl(example, TrustedFile + "(A;;FR;;;BU)");
+            var before = AclOf(example, System.Security.AccessControl.AccessControlSections.Access);
+            NsisStateSecurity.Check(state, false);
+            NsisUpgrade.PublishFile(source, example, replace: true);
+            Assert.Equal("new example", File.ReadAllText(example));
+            Assert.Equal(before, AclOf(example, System.Security.AccessControl.AccessControlSections.Access));
+            NsisStateSecurity.Check(state, false);
+        });
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void WithState(Action<string, string> action)
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "wa-nsis-state-acl-" + Guid.NewGuid().ToString("N"));
+        var state = Path.Combine(parent, "WebAssistant");
+        Directory.CreateDirectory(parent);
+        try
+        {
+            SetDirectoryAcl(parent, TrustedDirectory);
+            Directory.CreateDirectory(state);
+            SetDirectoryAcl(state, TrustedDirectory);
+            foreach (var name in new[] { "config", "logs", "data" })
+            {
+                var child = Path.Combine(state, name);
+                Directory.CreateDirectory(child);
+                SetDirectoryAcl(child, TrustedDirectory);
+            }
+            action(parent, state);
+        }
+        finally { Directory.Delete(parent, recursive: true); }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void SetDirectoryAcl(string path, string sddl)
+    {
+        var acl = new System.Security.AccessControl.DirectorySecurity();
+        acl.SetSecurityDescriptorSddlForm(sddl, System.Security.AccessControl.AccessControlSections.Owner |
+            System.Security.AccessControl.AccessControlSections.Access);
+        new DirectoryInfo(path).SetAccessControl(acl);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void SetFileAcl(string path, string sddl)
+    {
+        var acl = new System.Security.AccessControl.FileSecurity();
+        acl.SetSecurityDescriptorSddlForm(sddl, System.Security.AccessControl.AccessControlSections.Owner |
+            System.Security.AccessControl.AccessControlSections.Access);
+        new FileInfo(path).SetAccessControl(acl);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string AclOf(string path, System.Security.AccessControl.AccessControlSections sections =
+        System.Security.AccessControl.AccessControlSections.Owner | System.Security.AccessControl.AccessControlSections.Access)
+    {
+        System.Security.AccessControl.FileSystemSecurity acl = Directory.Exists(path)
+            ? new DirectoryInfo(path).GetAccessControl(sections)
+            : new FileInfo(path).GetAccessControl(sections);
+        return acl.GetSecurityDescriptorSddlForm(sections);
     }
 }
