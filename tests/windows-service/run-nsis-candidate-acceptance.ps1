@@ -13,6 +13,9 @@ param(
     [string]$DowngradeArtifactPath,
     [string]$DowngradeSourceSha,
     [string]$DowngradeVersion,
+    [string]$NextArtifactPath,
+    [string]$NextSourceSha,
+    [string]$NextVersion,
     [string]$ResultPath = (Join-Path $env:TEMP ('wa-nsis-acceptance-' + [Guid]::NewGuid().ToString('N') + '.txt')),
     [ValidateRange(1024, 65535)][int]$Port = 17654
 )
@@ -26,6 +29,9 @@ if (-not $IsolatedTestMachine -or -not [Environment]::Is64BitProcess) {
 if ($ExpectedSourceSha -notmatch '^[a-f0-9]{40}$' -or
     $ExpectedVersion -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
     throw 'Требуются точные source SHA и VERSION.'
+}
+if ($NextArtifactPath -and ($PreviousArtifactPath -or [version]$NextVersion -le [version]$ExpectedVersion)) {
+    throw 'Испытание следующего EXE — отдельно от старого EXE, версия строго выше кандидата.'
 }
 # 0.3.121 refuses every in-place NSIS install, not specifically a downgrade.
 if ($DowngradeArtifactPath) {
@@ -86,6 +92,21 @@ function Assert-FreeInstall {
 function Hash-File([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
+function Assert-CompanionArtifact([string]$Path, [string]$Source, [string]$Version) {
+    if ($Source -notmatch '^[a-f0-9]{40}$' -or $Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Нужны точные SHA и VERSION дополнительного EXE.' }
+    $item = Get-Item -LiteralPath $Path
+    $hash = (Hash-File $item.FullName).ToLowerInvariant()
+    $meta = Get-Content -LiteralPath "$($item.FullName).provenance.json" -Raw | ConvertFrom-Json
+    $checksum = (Get-Content -LiteralPath "$($item.FullName).sha256" -Raw).Trim()
+    if ($checksum -cne "$hash  $($item.Name)" -or $meta.sha256 -cne $hash -or $meta.artifact -cne $item.Name -or
+        $meta.sourceSha -cne $Source -or $meta.version -cne $Version -or $meta.rid -cne 'win-x64' -or
+        $meta.packageEntrypoint -cnotin @('build/windows/nsis/package.sh', 'build/windows/nsis/package.bat') -or
+        [int64]$meta.size -ne $item.Length -or $item.VersionInfo.ProductVersion -cne $Version -or
+        $item.Name -cne "$($meta.installerBaseName)-win-x64-nsis-$Version.exe") { throw 'Неверное происхождение дополнительного EXE.' }
+    Write-Host "companion version=$Version source=$Source sha256=$hash"
+    return [pscustomobject]@{ Path = $item.FullName; Sha256 = $hash }
+}
+
 function Invoke-ExactInstaller {
     param([switch]$SkipServiceAcceptance)
     if ((Hash-File $artifact.FullName).ToLowerInvariant() -cne $sha) {
@@ -193,6 +214,13 @@ function Assert-AttemptStages($Lines, [string[]]$Required, [string[]]$Forbidden 
         if (@($stages | Where-Object { $_ -match $pattern }).Count) { throw "Неожиданный этап $pattern в попытке $id." }
     }
 }
+function Get-StateAcls {
+    $acl = [ordered]@{}
+    foreach ($path in @($state, (Split-Path -Parent $config), $config, $example, (Join-Path $state 'logs'), (Join-Path $state 'data'))) {
+        $acl[$path] = (Get-Acl -LiteralPath $path).Sddl
+    }
+    return $acl
+}
 function Get-InstallSnapshot {
     $files = @(Get-ChildItem -LiteralPath $install -Recurse -File -Force |
         Sort-Object FullName | ForEach-Object { [ordered]@{ path = $_.FullName.Substring($install.Length); sha = Hash-File $_.FullName } })
@@ -203,10 +231,7 @@ function Get-InstallSnapshot {
         'QuietUninstallString', 'DisplayIcon', 'NoModify', 'NoRepair', 'NsisManagedInventory')) {
         $registration[$key] = $entry.$key
     }
-    $acl = [ordered]@{}
-    foreach ($path in @($state, (Split-Path -Parent $config), $config, $example, (Join-Path $state 'logs'), (Join-Path $state 'data'))) {
-        $acl[$path] = (Get-Acl -LiteralPath $path).Sddl
-    }
+    $acl = Get-StateAcls
     $snapshot = [ordered]@{ files = $files; config = (Hash-File $config); example = (Hash-File $example);
         registry = $registration; acl = $acl; service = [ordered]@{ path = $svc.PathName; display = $svc.DisplayName;
             description = $svc.Description; account = $svc.StartName; start = $svc.StartMode; status = $svc.State } }
@@ -281,6 +306,37 @@ finally {
     Remove-Item -LiteralPath $outside
 }
 
+
+# #381: an existing state directory with real write rights must not be
+# accepted by clean install (before the residual program tree is moved).
+$stateWasAbsent = -not (Test-Path -LiteralPath $state)
+if ($stateWasAbsent) {
+    New-Item -ItemType Directory -Path $state | Out-Null
+    $fixtureAcl = [Security.AccessControl.DirectorySecurity]::new()
+    $fixtureAcl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    Set-Acl -LiteralPath $state -AclObject $fixtureAcl
+}
+$beforeStateAcl = Get-Acl -LiteralPath $state
+$unsafeAcl = Get-Acl -LiteralPath $state
+$usersSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$unsafeAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid, 'Write', 'None', 'None', 'Allow'))
+try {
+    Set-Acl -LiteralPath $state -AclObject $unsafeAcl
+    $changedAcl = (Get-Acl -LiteralPath $state).Sddl
+    for ($i = 0; $i -lt 2; $i++) {
+        $lines = @(Invoke-RefusalEvidence)
+        if (-not ($lines -match 'state-acl.*dangerous-allow')) { throw 'Нет точной диагностики опасного ACL.' }
+        Assert-ResidualUnchanged
+        Assert-NoWork
+        if ((Get-Acl -LiteralPath $state).Sddl -cne $changedAcl) { throw 'ACL изменён при отказе.' }
+    }
+} finally {
+    Set-Acl -LiteralPath $state -AclObject $beforeStateAcl
+    if ($stateWasAbsent -and -not @(Get-ChildItem -LiteralPath $state -Force).Count) { [IO.Directory]::Delete($state) }
+}
+Write-Host 'NSIS_ACL_CLEAN_REFUSAL_NATIVE=PASS'
+
 Invoke-ExactInstaller
 $backups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | Where-Object { $_.FullName -notin $beforeBackups })
 if ($backups.Count -ne 1) { throw 'Ожидался один новый резервный каталог.' }
@@ -298,17 +354,100 @@ if ($previousHash -and $activeHash -cne $previousHash) {
 $exampleHash = Hash-File $example
 # Уникальные test sentinels, не изменяем существующие пользовательские файлы.
 $sentinels = @{}
+# Fresh default install: actual LocalSystem writers, no ACL fixup.
+if ($stateWasAbsent -and $provenance.configMode -eq 'generated-default') {
+    $settings = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+    $settings.WebAssistant.LogDirectory = Join-Path $state 'acceptance-logs'
+    $settings.WebAssistant.FileSystem = [pscustomobject]@{ Witness = (Join-Path $state 'data') }
+    [IO.File]::WriteAllText($config, ($settings | ConvertTo-Json -Depth 20))
+    $activeHash = Hash-File $config
+    Restart-Service WebAssistant
+    & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $ExpectedVersion
+    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/v1/filesystem/directory" -ContentType 'application/json' -Body '{"path":"Witness/fixture"}' | Out-Null
+    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/v1/filesystem/file?path=Witness/fixture/witness.txt" -ContentType 'application/octet-stream' -Body 'runtime witness' | Out-Null
+    $file = Join-Path $state 'data\fixture\witness.txt'
+    $sentinels[$file] = Hash-File $file
+    if (-not (Get-ChildItem -LiteralPath $settings.WebAssistant.LogDirectory -Filter 'webassistant-safe-v1-*.log' -File) -or
+        -not (Test-Path -LiteralPath (Join-Path $state 'config\.persistent-config-v1'))) { throw 'Нет runtime-журнала или маркера.' }
+    Write-Host 'NSIS_RUNTIME_STATE_NATIVE=PASS'
+} else { Write-Host 'NSIS_RUNTIME_STATE_NATIVE=NOT_RUN (нужна чистая установка с default seed)' }
 foreach ($directory in @('logs', 'data')) {
     $file = Join-Path (Join-Path $state $directory) ("nsis-acceptance-" + [Guid]::NewGuid().ToString('N') + '.txt')
     [IO.File]::WriteAllText($file, 'NSIS acceptance sentinel')
     $sentinels[$file] = Hash-File $file
 }
+$stateAcls = Get-StateAcls | ConvertTo-Json -Compress
 function Assert-PreservedState {
     if ((Hash-File $config) -cne $activeHash) { throw 'Изменился active config.' }
     foreach ($file in $sentinels.Keys) {
         if ((Hash-File $file) -cne $sentinels[$file]) { throw "Утрачен sentinel $file" }
     }
 }
+
+
+# Safe read-only inheritance is allowed; write inheritance at the root
+# would be unsafe for a configured, newly created log directory.
+$rootAcl = Get-Acl -LiteralPath $state
+$inheritOnly = Get-Acl -LiteralPath $state
+$inheritOnly.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid, 'ReadAndExecute', 'ObjectInherit', 'InheritOnly, NoPropagateInherit', 'Allow'))
+try {
+    Set-Acl -LiteralPath $state -AclObject $inheritOnly
+    $expectedAcl = (Get-Acl -LiteralPath $state).Sddl
+    Invoke-ExactInstaller
+    Assert-NoWork
+    Assert-PreservedState
+    if ((Get-Acl -LiteralPath $state).Sddl -cne $expectedAcl) { throw 'Изменён безопасный ACL.' }
+} finally { Set-Acl -LiteralPath $state -AclObject $rootAcl }
+
+# Environment-specific config is a runtime input, not just appsettings.json.
+$extraAclFile = Join-Path (Split-Path -Parent $config) ('appsettings.Acl-' + [Guid]::NewGuid().ToString('N') + '.json')
+[IO.File]::WriteAllText($extraAclFile, '{}')
+$extraAcl = Get-Acl -LiteralPath $extraAclFile
+$extraAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid, 'Modify', 'Allow'))
+try {
+    Set-Acl -LiteralPath $extraAclFile -AclObject $extraAcl
+    $original = Get-InstallSnapshot
+    $extraBefore = (Get-Acl -LiteralPath $extraAclFile).Sddl
+    $extraHash = Hash-File $extraAclFile
+    $pidBefore = (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
+    $startBefore = (Get-Process -Id $pidBefore).StartTime
+    foreach ($marker in @('.nsis-work', '.nsis-work-v2')) {
+        New-TestWork
+        if ($marker -eq '.nsis-work') {
+            [IO.File]::WriteAllText((Join-Path $work $marker), 'WebAssistant.NSIS.Update.v1', [Text.Encoding]::ASCII)
+        } else { New-Item -ItemType Directory -Path (Join-Path $work $marker) | Out-Null }
+        New-Item -ItemType Directory -Path (Join-Path $work 'payload') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $work 'payload\fixture'), 'prepared')
+        $lines = @(Invoke-RefusalEvidence)
+        if (-not ($lines -match 'state-acl.*dangerous-allow')) { throw 'Нет диагностики ACL дополнительного файла.' }
+        Assert-NoWork
+        Assert-Snapshot $original
+        if ((Get-Acl -LiteralPath $extraAclFile).Sddl -cne $extraBefore -or
+            (Hash-File $extraAclFile) -cne $extraHash) { throw 'Изменён дополнительный конфиг или его ACL.' }
+        if ((Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId -ne $pidBefore -or
+            (Get-Process -Id $pidBefore).StartTime -ne $startBefore) { throw 'Служба перезапущена при раннем отказе.' }
+    }
+} finally { Remove-Item -LiteralPath $extraAclFile }
+
+# A directory with only inherit-only write permissions can still make a
+# future file mutable. There is no existing child to discover with a scan.
+$future = Join-Path (Split-Path -Parent $config) ('acl-future-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $future | Out-Null
+try {
+    $futureAcl = Get-Acl -LiteralPath $future
+    $futureAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $usersSid, 'Write', 'ObjectInherit', 'InheritOnly', 'Allow'))
+    Set-Acl -LiteralPath $future -AclObject $futureAcl
+    $lines = @(Invoke-RefusalEvidence)
+    if (-not ($lines -match 'state-acl.*dangerous-allow')) { throw 'Не проверено наследование будущего файла.' }
+    Assert-NoWork
+} finally { [IO.Directory]::Delete($future) }
+Invoke-ExactInstaller
+Assert-NoWork
+Assert-PreservedState
+Write-Host 'NSIS_ACL_REPAIR_AND_RETRY_NATIVE=PASS'
 
 # F02: empty work, interrupted v1 marker, valid v2 staging, unknown state.
 $cleanSnapshot = Get-InstallSnapshot
@@ -379,6 +518,7 @@ Assert-PreservedState
 if ((Hash-File $example) -cne $exampleHash) { throw 'Прямой repair не обновил example.' }
 Invoke-CandidateUninstall
 Assert-PreservedState
+if ((Get-StateAcls | ConvertTo-Json -Compress) -cne $stateAcls) { throw 'Uninstall изменил ACL состояния.' }
 foreach ($relative in $residualHashes.Keys) {
     if ((Hash-File (Join-Path $backup $relative)) -cne $residualHashes[$relative]) { throw "Резервная копия изменена при uninstall." }
 }
@@ -386,26 +526,23 @@ foreach ($relative in $residualHashes.Keys) {
 [IO.File]::WriteAllText($example, 'stale example for NSIS acceptance')
 Invoke-ExactInstaller
 Assert-PreservedState
-if ((Hash-File $example) -cne $exampleHash) { throw 'Example не восстановлен из того же EXE.' }
+if ((Hash-File $example) -cne $exampleHash -or (Get-StateAcls | ConvertTo-Json -Compress) -cne $stateAcls) { throw 'Reinstall не сохранил ACL или не восстановил example.' }
+# Direct forward transition after clean install, operation, repair, uninstall/reinstall.
+if ($NextArtifactPath) {
+    $next = Assert-CompanionArtifact $NextArtifactPath $NextSourceSha $NextVersion
+    $p = Start-Process -FilePath $next.Path -ArgumentList '/S' -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Обновление на следующую версию exit=$($p.ExitCode)" }
+    Assert-RunningVersion $NextVersion
+    Assert-PreservedState
+    if ((Get-StateAcls | ConvertTo-Json -Compress) -cne $stateAcls) { throw 'Следующая версия изменила ACL.' }
+    Assert-NoWork
+    Write-Host 'NSIS_FORWARD_LIFECYCLE_NATIVE=PASS'
+} else { Write-Host 'NSIS_FORWARD_LIFECYCLE_NATIVE=NOT_RUN (нужен следующий точный EXE)' }
 Invoke-CandidateUninstall
 Assert-PreservedState
 foreach ($file in $sentinels.Keys) { Remove-Item -LiteralPath $file }
 Write-Host "NSIS_CLEAN_LIFECYCLE_NATIVE=PASS version=$ExpectedVersion source=$ExpectedSourceSha sha256=$sha existing_config=$([bool]$previousHash)"
 
-function Assert-CompanionArtifact([string]$Path, [string]$Source, [string]$Version) {
-    if ($Source -notmatch '^[a-f0-9]{40}$' -or $Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Нужны точные SHA и VERSION дополнительного EXE.' }
-    $item = Get-Item -LiteralPath $Path
-    $hash = (Hash-File $item.FullName).ToLowerInvariant()
-    $meta = Get-Content -LiteralPath "$($item.FullName).provenance.json" -Raw | ConvertFrom-Json
-    $checksum = (Get-Content -LiteralPath "$($item.FullName).sha256" -Raw).Trim()
-    if ($checksum -cne "$hash  $($item.Name)" -or $meta.sha256 -cne $hash -or $meta.artifact -cne $item.Name -or
-        $meta.sourceSha -cne $Source -or $meta.version -cne $Version -or $meta.rid -cne 'win-x64' -or
-        $meta.packageEntrypoint -cnotin @('build/windows/nsis/package.sh', 'build/windows/nsis/package.bat') -or
-        [int64]$meta.size -ne $item.Length -or $item.VersionInfo.ProductVersion -cne $Version -or
-        $item.Name -cne "$($meta.installerBaseName)-win-x64-nsis-$Version.exe") { throw 'Неверное происхождение дополнительного EXE.' }
-    Write-Host "companion version=$Version source=$Source sha256=$hash"
-    return [pscustomobject]@{ Path = $item.FullName; Sha256 = $hash }
-}
 
 if ($PreviousArtifactPath) {
     if ([version]$PreviousVersion -ge [version]$ExpectedVersion) { throw 'Предыдущая версия должна быть ниже кандидата.' }

@@ -51,10 +51,34 @@ internal sealed class NsisUpgrade
             if (command == "--inspect-nsis")
             {
                 await self.RecoverAsync();
-                return (int)self.Inspect(version);
+                var mode = self.Inspect(version);
+                if (mode is NsisInstallMode.Clean or NsisInstallMode.Upgrade)
+                    self.CheckState(allowMissingDirectories: mode == NsisInstallMode.Clean);
+                return (int)mode;
+            }
+            if (command == "--seed-nsis")
+            {
+                Require(self.Inspect(version) == NsisInstallMode.Clean, "Владелец изменился перед установкой.");
+                self.CheckState();
+                if (!Exists(self.Config))
+                    PublishFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), self.Config, replace: false);
+                PublishFile(Path.Combine(AppContext.BaseDirectory, "appsettings.example.json"), self.Example, replace: true);
+                self.CheckState();
+                return 0;
             }
             Require(self.Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
-            await self.ApplyAsync(version);
+            try
+            {
+                await self.ApplyAsync(version);
+            }
+            catch
+            {
+                // A proven preparation with no durable journal has not stopped
+                // the service. Never remove ambiguous or transactional work.
+                try { self.CleanupUnstarted(); }
+                catch (Exception error) { self.Trace($"preflight-cleanup-fail reason={error.Message}"); }
+                throw;
+            }
             return 0;
         }
     }
@@ -150,7 +174,7 @@ internal sealed class NsisUpgrade
         Require(NsisUpgradeDecision.ParseVersion(FileVersionInfo.GetVersionInfo(Path.Combine(Payload, "WebAssistant.exe")).ProductVersion) ==
             NsisUpgradeDecision.ParseVersion(version), "Не совпадает версия нового payload.");
         var meta = NsisUpgradeJournal.ReadFields(Path.Combine(Work, "upgrade-metadata.txt"), 3);
-        CheckExample();
+        CheckState();
         Require(Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед остановкой службы.");
         var old = environment.TryGetWebAssistantService()!;
         Require(old.State is ServiceState.Running or ServiceState.Stopped, "Служба в переходном состоянии.");
@@ -183,6 +207,7 @@ internal sealed class NsisUpgrade
             StringValue(scm, "DisplayName"), StringValue(scm, "Description"),
             old.State == ServiceState.Running ? "1" : "0", oldExample ? "1" : "0", version,
             arp.GetValue(InventoryMarker) as string ?? "", Hash(Path.Combine(Payload, Manifest))]);
+        CheckState();
         // Flush the complete recovery record before any service/file/registry mutation.
         WriteFields(Journal, journal.ToFields());
         Trace($"begin from={journal.PreviousVersion} to={version} running={journal.WasRunning}");
@@ -200,12 +225,15 @@ internal sealed class NsisUpgrade
             stage = "example";
             if (!Exists(Config)) PublishFile(Path.Combine(Work, "appsettings.json"), Config, replace: false);
             PublishFile(seedExample, Example, replace: true);
+            CheckState();
             stage = "metadata";
             await SetServiceMetadataAsync(meta[0], meta[1]);
             stage = "start";
             Trace($"start-attempt version={version}");
             await StartAsync();
             await VerifyHealthAsync(version);
+            stage = "state-acl";
+            CheckState(); // Runtime may have created configuration or daily logs.
             stage = "registration";
             SetRegistration(arp, version, meta[0], meta[2], journal.IncomingInventory);
             WriteFields(Committed, [version]);
@@ -314,7 +342,7 @@ internal sealed class NsisUpgrade
             () => { CheckState(); RemoveConfigTemp(Config); },
             () =>
             {
-                CheckExample();
+                CheckState();
                 RemoveConfigTemp(Example);
                 if (old.HadExample) PublishFile(PreviousExample, Example, replace: true);
                 else if (Exists(Example)) File.Delete(Example);
@@ -337,6 +365,7 @@ internal sealed class NsisUpgrade
                     VerifyRootVersion(old.PreviousVersion);
                     await StartAsync();
                     await VerifyHealthAsync(old.PreviousVersion);
+                    CheckState();
                 }
                 else if (environment.TryGetWebAssistantService()?.State != ServiceState.Stopped)
                     await StopAsync();
@@ -567,20 +596,26 @@ internal sealed class NsisUpgrade
         Directory.Delete(Work);
     }
 
-    private void CheckState()
+    private void CleanupUnstarted()
     {
-        CheckPath(Path.GetDirectoryName(state)!, directory: true);
-        foreach (var path in new[] { state, Path.Combine(state, "config"), Path.Combine(state, "logs"), Path.Combine(state, "data") })
-            CheckPath(path, directory: true);
-        CheckTrustedDirectory(state);
-        CheckTrustedDirectory(Path.GetDirectoryName(Config)!);
-        CheckPath(Config, directory: false, missing: true);
+        if (!Exists(Work)) return;
+        CheckWork();
+        if (!Exists(Journal) && !Exists(Previous) && !Exists(Committed) && !Exists(Restored))
+            CleanupWork();
     }
 
-    private void CheckExample()
+    private void CheckState(bool allowMissingDirectories = false)
     {
-        CheckState();
-        CheckPath(Example, directory: false, missing: true);
+        Trace($"state-acl-check missing-directories={allowMissingDirectories} journal={Exists(Journal)}");
+        try
+        {
+            NsisStateSecurity.Check(state, allowMissingDirectories);
+        }
+        catch (Exception error)
+        {
+            Trace($"state-acl-fail reason={error.Message}");
+            throw;
+        }
     }
 
     private static void CheckTree(string path)

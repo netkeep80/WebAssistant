@@ -14,7 +14,7 @@ internal static class Program
             return 1;
         }
 
-        if (args.Length == 2 && args[0] is "--inspect-nsis" or "--upgrade-nsis")
+        if (args.Length == 2 && args[0] is "--inspect-nsis" or "--upgrade-nsis" or "--seed-nsis")
         {
             try
             {
@@ -25,24 +25,14 @@ internal static class Program
                 var message = $"nsis-upgrade-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
                 Console.Error.WriteLine(message);
                 TryWriteDiagnostic(message);
-                try
-                {
-                    var reason = exception.Message.Contains("1072", StringComparison.Ordinal)
-                        ? "Удаление прежней службы ещё не завершено (SCM 1072). Закройте окно служб и повторите установку."
-                        : Sanitize(exception.Message);
-                    // Read only by the calling NSIS from its newly protected helper directory.
-                    using var output = new StreamWriter(new FileStream(Path.Combine(AppContext.BaseDirectory, "reason.txt"),
-                        FileMode.CreateNew, FileAccess.Write), System.Text.Encoding.Unicode);
-                    output.WriteLine(reason);
-                }
-                catch { /* diagnostic fallback is the existing TEMP log */ }
+                TryWriteNsisReason(exception);
                 return 1;
             }
         }
 
         if (args.Length != 0 && args[0] == "--prepare-nsis-install")
         {
-            if (args.Length != 1)
+            if (args.Length != 1 && (args.Length != 2 || NsisUpgradeDecision.ParseVersion(args[1]) is null))
                 return 1;
             try
             {
@@ -57,6 +47,7 @@ internal static class Program
                 var message = $"nsis-prepare-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
                 Console.Error.WriteLine(message);
                 TryWriteDiagnostic(message);
+                TryWriteNsisReason(exception);
                 return 1;
             }
         }
@@ -78,7 +69,9 @@ internal static class Program
             var orchestrator = new UpgradePreflightOrchestrator(environment, policy);
             await orchestrator.RunAsync(CancellationToken.None);
 
-            if (serviceBeforeStop is not null)
+            // The NSIS uninstaller preserves its already-persistent state.
+            // Legacy configuration migration belongs to the unchanged WiX path.
+            if (serviceBeforeStop is not null && args is not ["--stop-nsis"])
             {
                 var legacyApplicationRoot = Path.GetDirectoryName(
                     serviceBeforeStop.ExecutablePath);
@@ -107,6 +100,21 @@ internal static class Program
             TryWriteDiagnostic(message);
             return 1;
         }
+    }
+
+    private static void TryWriteNsisReason(Exception exception)
+    {
+        try
+        {
+            var reason = !exception.Message.Contains("state-acl code=", StringComparison.Ordinal) &&
+                exception.Message.Contains("1072", StringComparison.Ordinal)
+                ? "Удаление прежней службы ещё не завершено (SCM 1072). Закройте окно служб и повторите установку."
+                : Sanitize(exception.Message);
+            using var output = new StreamWriter(new FileStream(Path.Combine(AppContext.BaseDirectory, "reason.txt"),
+                FileMode.CreateNew, FileAccess.Write), System.Text.Encoding.Unicode);
+            output.WriteLine(reason);
+        }
+        catch { /* diagnostic fallback is the existing TEMP log */ }
     }
 
     internal static void TryWriteDiagnostic(string message)
