@@ -51,10 +51,34 @@ internal sealed class NsisUpgrade
             if (command == "--inspect-nsis")
             {
                 await self.RecoverAsync();
-                return (int)self.Inspect(version);
+                var mode = self.Inspect(version);
+                if (mode is NsisInstallMode.Clean or NsisInstallMode.Upgrade)
+                    self.CheckState(allowMissingDirectories: mode == NsisInstallMode.Clean);
+                return (int)mode;
             }
-            Require(self.Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
-            await self.ApplyAsync(version);
+            if (command == "--seed-nsis")
+            {
+                Require(self.Inspect(version) == NsisInstallMode.Clean, "Владелец изменился перед установкой.");
+                self.CheckState();
+                if (!Exists(self.Config))
+                    PublishFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), self.Config, replace: false);
+                PublishFile(Path.Combine(AppContext.BaseDirectory, "appsettings.example.json"), self.Example, replace: true);
+                self.CheckState();
+                return 0;
+            }
+            try
+            {
+                Require(self.Inspect(version) == NsisInstallMode.Upgrade, "Владелец изменился перед обновлением.");
+                await self.ApplyAsync(version);
+            }
+            catch
+            {
+                // A proven preparation with no durable journal has not stopped
+                // the service. Never remove ambiguous or transactional work.
+                try { self.CleanupUnstarted(); }
+                catch (Exception error) { self.Trace($"preflight-cleanup-fail reason={error.Message}"); }
+                throw;
+            }
             return 0;
         }
     }
@@ -183,6 +207,7 @@ internal sealed class NsisUpgrade
             StringValue(scm, "DisplayName"), StringValue(scm, "Description"),
             old.State == ServiceState.Running ? "1" : "0", oldExample ? "1" : "0", version,
             arp.GetValue(InventoryMarker) as string ?? "", Hash(Path.Combine(Payload, Manifest))]);
+        CheckState();
         // Flush the complete recovery record before any service/file/registry mutation.
         WriteFields(Journal, journal.ToFields());
         Trace($"begin from={journal.PreviousVersion} to={version} running={journal.WasRunning}");
@@ -200,6 +225,7 @@ internal sealed class NsisUpgrade
             stage = "example";
             if (!Exists(Config)) PublishFile(Path.Combine(Work, "appsettings.json"), Config, replace: false);
             PublishFile(seedExample, Example, replace: true);
+            CheckState();
             stage = "metadata";
             await SetServiceMetadataAsync(meta[0], meta[1]);
             stage = "start";
@@ -567,14 +593,28 @@ internal sealed class NsisUpgrade
         Directory.Delete(Work);
     }
 
-    private void CheckState()
+    private void CleanupUnstarted()
     {
-        CheckPath(Path.GetDirectoryName(state)!, directory: true);
-        foreach (var path in new[] { state, Path.Combine(state, "config"), Path.Combine(state, "logs"), Path.Combine(state, "data") })
-            CheckPath(path, directory: true);
-        CheckTrustedDirectory(state);
-        CheckTrustedDirectory(Path.GetDirectoryName(Config)!);
-        CheckPath(Config, directory: false, missing: true);
+        if (!Exists(Work)) return;
+        CheckWork();
+        if (!Exists(Journal) && !Exists(Previous) && !Exists(Committed) && !Exists(Restored))
+            CleanupWork();
+    }
+
+    private void CheckState(bool allowMissingDirectories = false)
+    {
+        Trace($"state-acl-check missing-directories={allowMissingDirectories} journal={Exists(Journal)}");
+        try
+        {
+            NsisStateSecurity.Check(state, allowMissingDirectories);
+            CheckPath(Config, directory: false, missing: true);
+            CheckPath(Example, directory: false, missing: true);
+        }
+        catch (Exception error)
+        {
+            Trace($"state-acl-fail reason={error.Message}");
+            throw;
+        }
     }
 
     private void CheckExample()

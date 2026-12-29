@@ -23,6 +23,30 @@ public sealed class NsisUpgradeTests : IDisposable
         Assert.Equal((NsisInstallMode)expected, NsisUpgradeDecision.Decide(nsis, msi, hasService && !nsis, installed, incoming));
     }
 
+    // Numeric masks and flags are tested on Linux too; native descriptor,
+    // inheritance and installer lifecycle checks run on the Windows VM.
+    [Theory]
+    [InlineData("S-1-5-32-545", 0x00000002u, 0x00, false, true)]
+    [InlineData("S-1-5-32-545", 0x00000002u, 0x09, false, false)]
+    [InlineData("S-1-5-32-545", 0x00000002u, 0x09, true, true)]
+    [InlineData("S-1-5-32-545", 0x00000002u, 0x1D, true, true)]
+    [InlineData("S-1-5-32-545", 0x00000040u, 0x10, false, true)]
+    [InlineData("S-1-5-32-545", 0x40000000u, 0x00, false, true)]
+    [InlineData("S-1-5-32-545", 0x10000000u, 0x00, false, true)]
+    [InlineData("S-1-5-32-545", 0x00040000u, 0x00, false, true)]
+    [InlineData("S-1-5-32-545", 0x00080000u, 0x00, false, true)]
+    [InlineData("S-1-5-32-545", 0x001200A9u, 0x03, true, false)]
+    [InlineData("S-1-3-0", 0x001F01FFu, 0x0B, true, false)]
+    [InlineData("S-1-3-0", 0x001F01FFu, 0x03, true, true)]
+    [InlineData("S-1-5-18", 0x001F01FFu, 0x03, true, false)]
+    [InlineData("S-1-5-32-544", 0x001F01FFu, 0x03, true, false)]
+    public void StateAclDistinguishesCurrentAndFutureMutation(string sid, uint mask, int flags, bool future, bool expected)
+    {
+#pragma warning disable CA1416 // pure arithmetic only, no Windows API
+        Assert.Equal(expected, NsisStateSecurity.IsDangerousAllow(sid, mask, (byte)flags, future));
+#pragma warning restore CA1416
+    }
+
     private readonly string sandbox = Path.Combine(Path.GetTempPath(), "wa-nsis-swap-" + Guid.NewGuid().ToString("N"));
 
     [Theory]

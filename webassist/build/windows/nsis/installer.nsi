@@ -145,6 +145,11 @@ Var HelperReason
   SetOutPath "$HelperRoot"
   File /oname=WebAssistant.UpgradePreflight.exe "app\WebAssistant.UpgradePreflight.exe"
   IfErrors failed
+  !if "${COMMAND}" == "--seed-nsis"
+    File "config\appsettings.json"
+    File "config\appsettings.example.json"
+    IfErrors failed
+  !endif
   StrCpy $HelperExit 1
   ClearErrors
   ExecWait '"$HelperRoot\WebAssistant.UpgradePreflight.exe" ${COMMAND} ${WA_VERSION}' $HelperExit
@@ -157,11 +162,16 @@ Var HelperReason
   ${If} $0 != -1
     ClearErrors
     FileOpen $0 "$HelperRoot\reason.txt" r
-    IfErrors failed
-    FileReadUTF16LE $0 $HelperReason
-    FileClose $0
+    ${IfNot} ${Errors}
+      FileReadUTF16LE $0 $HelperReason
+      FileClose $0
+    ${EndIf}
     !insertmacro RemoveKnownFile "$HelperRoot\reason.txt"
   ${EndIf}
+  !if "${COMMAND}" == "--seed-nsis"
+    !insertmacro RemoveKnownFile "$HelperRoot\appsettings.json"
+    !insertmacro RemoveKnownFile "$HelperRoot\appsettings.example.json"
+  !endif
   !insertmacro RemoveKnownFile "$HelperRoot\WebAssistant.UpgradePreflight.exe"
   !insertmacro RemoveDirectory "$HelperRoot"
 !macroend
@@ -178,7 +188,10 @@ Function InspectInstallation
   ${ElseIf} $InstallMode != 0
   ${AndIf} $InstallMode != 3
     ReadRegStr $0 HKLM "${ARP}" "DisplayVersion"
-    StrCpy $FailureReason "Несовместимый владелец, версия или незавершённое обновление. Установлено: $0; запрошено: ${WA_VERSION}.$\r$\n$HelperReason$\r$\nСм. WebAssistant-UpgradePreflight.log в TEMP."
+    ${If} $HelperReason == ""
+      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
+    ${EndIf}
+    StrCpy $FailureReason "$HelperReason$\r$\nУстановлено: $0; запрошено: ${WA_VERSION}.$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
   ${EndIf}
   Return
 failed:
@@ -193,33 +206,13 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; Existing preflight, explicit NSIS-only mode, extracted to a newly protected directory.
-; Never execute anything from the former installation tree.
 !macro PrepareResidualRoot
-  !insertmacro CheckDirectory "$PROGRAMFILES64"
-  ClearErrors
-  GetTempFileName $R6 "$PROGRAMFILES64"
-  IfErrors failed
-  ClearErrors
-  Delete "$R6"
-  IfErrors failed
-  !insertmacro CreateProtectedDirectory "$R6" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-  ClearErrors
-  SetOutPath "$R6"
-  File /oname=WebAssistant.UpgradePreflight.exe "app\WebAssistant.UpgradePreflight.exe"
-  IfErrors prepare_cleanup_failed
-  ClearErrors
-  ExecWait '"$R6\WebAssistant.UpgradePreflight.exe" --prepare-nsis-install' $R7
-  IfErrors prepare_cleanup_failed
-  StrCmp $R7 0 prepare_cleanup prepare_cleanup_failed
-prepare_cleanup_failed:
-  StrCpy $R7 1
-prepare_cleanup:
-  SetOutPath "$SYSDIR"
-  !insertmacro RemoveKnownFile "$R6\WebAssistant.UpgradePreflight.exe"
-  !insertmacro RemoveDirectory "$R6"
-  ${If} $R7 != 0
-    StrCpy $FailureReason "Не пройдена проверка прежней установки. См. WebAssistant-UpgradePreflight.log в TEMP."
+  !insertmacro RunNsisHelper --prepare-nsis-install
+  ${If} $HelperExit != 0
+    ${If} $HelperReason == ""
+      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
+    ${EndIf}
+    StrCpy $FailureReason "$HelperReason$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
     Goto failed
   ${EndIf}
 !macroend
@@ -280,7 +273,7 @@ Section "WebAssistant"
   ${If} $InstallMode == 3
     ; Защищённая площадка на том же томе. Helper проверяет комплект и "journal"
     ; до остановки службы, выполняет замену и восстановление.
-    StrCpy $FailureReason "Ошибка обновления. См. WebAssistant-UpgradePreflight.log в TEMP и $INSTDIR.nsis-update."
+    StrCpy $FailureReason "Ошибка обновления. См. $TEMP\WebAssistant-UpgradePreflight.log и $INSTDIR.nsis-update (если сохранился)."
     !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
     ; Пустой каталог-маркер создаётся атомарно: нет частично записанного файла.
     !insertmacro CreateProtectedDirectory "$INSTDIR.nsis-update\.nsis-work-v2" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
@@ -299,7 +292,7 @@ Section "WebAssistant"
     IfErrors failed
     !insertmacro RunNsisHelper --upgrade-nsis
     ${If} $HelperExit != 0
-      StrCpy $FailureReason "$FailureReason$\r$\n$HelperReason"
+      StrCpy $FailureReason "$HelperReason$\r$\n$FailureReason"
       Goto failed
     ${EndIf}
     DetailPrint "Неизвестные прежние файлы сохранены при необходимости. Путь указан в WebAssistant-UpgradePreflight.log в TEMP."
@@ -317,22 +310,18 @@ Section "WebAssistant"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"
   !insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"
+  !insertmacro RunNsisHelper --seed-nsis
+  ${If} $HelperExit != 0
+    ${If} $HelperReason == ""
+      StrCpy $HelperReason "Не удалось выполнить предварительную проверку."
+    ${EndIf}
+    StrCpy $FailureReason "$HelperReason$\r$\nСм. $TEMP\WebAssistant-UpgradePreflight.log."
+    Goto failed
+  ${EndIf}
   !insertmacro CreateProtectedDirectory "$INSTDIR" "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
   ClearErrors
   SetOutPath "$INSTDIR"
   File /r "app\*"
-  IfErrors failed
-  !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
-  ClearErrors
-  SetOutPath "$APPDATA\WebAssistant\config"
-  SetOverwrite off
-  File "config\appsettings.json"
-  IfErrors failed
-  SetOverwrite on
-  ; Заменяем только installer-owned example. Не пишем через существующую ссылку.
-  !insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"
-  ClearErrors
-  File "config\appsettings.example.json"
   IfErrors failed
   ClearErrors
   SetOutPath "$INSTDIR"

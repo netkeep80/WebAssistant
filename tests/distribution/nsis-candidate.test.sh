@@ -116,8 +116,8 @@ grep -Fq 'CRCCheck force' installer.nsi
 # Native Windows makensis splits File wildcards on backslashes, not forward slashes.
 # Linux makensis also accepts the documented NSIS source path syntax.
 grep -Fxq '  File /r "app\*"' installer.nsi
-grep -Fxq '  File "config\appsettings.json"' installer.nsi
-grep -Fxq '  File "config\appsettings.example.json"' installer.nsi
+grep -Eq '^[[:space:]]+File "config\\appsettings.json"$' installer.nsi
+grep -Eq '^[[:space:]]+File "config\\appsettings.example.json"$' installer.nsi
 # IntOp returns decimal text; the directory kind literal is hexadecimal.
 grep -Fxq '    ${If} $2 <> ${KIND}' installer.nsi
 ! grep -Fq '${If} $2 != ${KIND}' installer.nsi
@@ -144,8 +144,12 @@ grep -Fq '${ElseIf} $0 != 1060' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\config"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\logs"' installer.nsi
 grep -Fq '!insertmacro EnsureStateDirectory "$APPDATA\WebAssistant\data"' installer.nsi
-grep -Fq 'SetOverwrite off' installer.nsi
-grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
+grep -Fq '!insertmacro RunNsisHelper --seed-nsis' installer.nsi
+! grep -Fq '!insertmacro RemoveKnownFile "$APPDATA\WebAssistant\config\appsettings.example.json"' installer.nsi
+# The same helper must check early and publish only after protected directories.
+grep -Fq '!insertmacro RunNsisHelper --prepare-nsis-install' installer.nsi
+grep -Fq 'FileReadUTF16LE $0 $HelperReason' installer.nsi
+grep -Fq 'См. $TEMP\WebAssistant-UpgradePreflight.log.' installer.nsi
 ! grep -Fq 'CheckFreeInstallation' installer.nsi
 [[ "$(grep -c '!insertmacro CheckInstallation' installer.nsi)" == 3 ]]
 grep -Fq '!insertmacro RunNsisHelper --inspect-nsis' installer.nsi
@@ -165,7 +169,7 @@ done < app/.nsis-managed-files
 test -s upgrade-metadata.txt
 grep -Fq '!insertmacro PrepareResidualRoot' installer.nsi
 grep -Fq -- '--prepare-nsis-install' installer.nsi
-grep -Fq 'GetTempFileName $R6 "$PROGRAMFILES64"' installer.nsi
+grep -Fq 'GetTempFileName $HelperRoot "$PROGRAMFILES64"' installer.nsi
 ! grep -Fq '!insertmacro RequireAbsent "$INSTDIR"' installer.nsi
 ! grep -iFq 'msiexec' installer.nsi
 ! grep -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi

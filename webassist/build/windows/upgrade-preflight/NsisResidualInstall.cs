@@ -25,6 +25,7 @@ internal static class NsisResidualInstall
         var state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "WebAssistant", "config");
         AssertNoOwner(root);
+        NsisStateSecurity.Check(Path.GetDirectoryName(state)!, allowMissingDirectories: true);
         AssertNoProductProcesses(root);
         return PreserveRoot(root, state);
     }

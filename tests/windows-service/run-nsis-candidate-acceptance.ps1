@@ -285,7 +285,12 @@ finally {
 # #381: an existing state directory with real write rights must not be
 # accepted by clean install (before the residual program tree is moved).
 $stateWasAbsent = -not (Test-Path -LiteralPath $state)
-if ($stateWasAbsent) { New-Item -ItemType Directory -Path $state | Out-Null }
+if ($stateWasAbsent) {
+    New-Item -ItemType Directory -Path $state | Out-Null
+    $fixtureAcl = [Security.AccessControl.DirectorySecurity]::new()
+    $fixtureAcl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    Set-Acl -LiteralPath $state -AclObject $fixtureAcl
+}
 $beforeStateAcl = Get-Acl -LiteralPath $state
 $unsafeAcl = Get-Acl -LiteralPath $state
 $usersSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
@@ -303,7 +308,7 @@ try {
     }
 } finally {
     Set-Acl -LiteralPath $state -AclObject $beforeStateAcl
-    if ($stateWasAbsent) { [IO.Directory]::Delete($state) }
+    if ($stateWasAbsent -and -not @(Get-ChildItem -LiteralPath $state -Force).Count) { [IO.Directory]::Delete($state) }
 }
 Write-Host 'NSIS_ACL_CLEAN_REFUSAL_NATIVE=PASS'
 
