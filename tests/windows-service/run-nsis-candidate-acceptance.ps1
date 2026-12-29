@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ArtifactPath,
     [Parameter(Mandatory = $true)][string]$ExpectedSourceSha,
@@ -26,6 +26,13 @@ if (-not $IsolatedTestMachine -or -not [Environment]::Is64BitProcess) {
 if ($ExpectedSourceSha -notmatch '^[a-f0-9]{40}$' -or
     $ExpectedVersion -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
     throw 'Требуются точные source SHA и VERSION.'
+}
+# 0.3.121 refuses every in-place NSIS install, not specifically a downgrade.
+if ($DowngradeArtifactPath) {
+    if ($DowngradeVersion -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or
+        [version]$DowngradeVersion -lt [version]'0.3.122' -or [version]$DowngradeVersion -ge [version]$ExpectedVersion) {
+        throw 'Для проверки понижения нужен EXE версии не ниже 0.3.122 и строго ниже кандидата.'
+    }
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -143,9 +150,9 @@ function Assert-ResidualUnchanged {
         throw 'Установка изменила SCM/ARP при отказе.'
     }
 }
-function Assert-InstallerRefuses {
-    if ((Hash-File $artifact.FullName).ToLowerInvariant() -cne $sha) { throw 'EXE изменился после проверки.' }
-    $process = Start-Process -FilePath $artifact.FullName -ArgumentList '/S' -Wait -PassThru
+function Assert-InstallerRefuses([string]$Path = $artifact.FullName, [string]$ExpectedSha = $sha) {
+    if ((Hash-File $Path).ToLowerInvariant() -cne $ExpectedSha) { throw 'EXE изменился после проверки.' }
+    $process = Start-Process -FilePath $Path -ArgumentList '/S' -Wait -PassThru
     if ($process.ExitCode -eq 0) { throw 'Установщик принял запрещённое состояние.' }
 }
 # Each apply/recovery helper has its own attempt ID. Only accept new log records.
@@ -155,9 +162,9 @@ function Read-UpgradeLog {
     if (Test-Path -LiteralPath $upgradeLog) { return @(Get-Content -LiteralPath $upgradeLog -Encoding UTF8) }
     return @()
 }
-function Invoke-RefusalEvidence {
+function Invoke-RefusalEvidence([string]$Path = $artifact.FullName, [string]$ExpectedSha = $sha) {
     $before = @(Read-UpgradeLog)
-    Assert-InstallerRefuses
+    Assert-InstallerRefuses $Path $ExpectedSha
     $after = @(Read-UpgradeLog)
     if ($after.Count -lt $before.Count) { throw 'Журнал заменён во время испытания.' }
     for ($i = 0; $i -lt $before.Count; $i++) {
@@ -397,7 +404,7 @@ function Assert-CompanionArtifact([string]$Path, [string]$Source, [string]$Versi
         [int64]$meta.size -ne $item.Length -or $item.VersionInfo.ProductVersion -cne $Version -or
         $item.Name -cne "$($meta.installerBaseName)-win-x64-nsis-$Version.exe") { throw 'Неверное происхождение дополнительного EXE.' }
     Write-Host "companion version=$Version source=$Source sha256=$hash"
-    return $item.FullName
+    return [pscustomobject]@{ Path = $item.FullName; Sha256 = $hash }
 }
 
 if ($PreviousArtifactPath) {
@@ -406,7 +413,8 @@ if ($PreviousArtifactPath) {
     Assert-FreeInstall
     [IO.File]::AppendAllText($config, "`r`n ") # корректный JSON, изменённые пользовательские байты
     $activeHash = Hash-File $config
-    $p = Start-Process -FilePath $previousExe -ArgumentList '/S' -Wait -PassThru
+    if ((Hash-File $previousExe.Path).ToLowerInvariant() -cne $previousExe.Sha256) { throw 'Прежний EXE изменился после проверки.' }
+    $p = Start-Process -FilePath $previousExe.Path -ArgumentList '/S' -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw 'Не удалось установить точный прежний NSIS.' }
     & (Join-Path $PSScriptRoot 'run-service-acceptance.ps1') -InstallDirectory $install -Port $Port -ExpectedVersion $PreviousVersion
     $unknown = Join-Path $install 'nsis-unknown-witness.bin'
@@ -493,7 +501,12 @@ if ($PreviousArtifactPath) {
     $workerCount = @($oldProcesses | Where-Object Name -eq 'NAPS2.Worker.exe').Count
     Write-Host "nsis_live_workers=$workerCount"
     $beforeUpgradeBackups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | ForEach-Object FullName)
+    # F06: the stale example must differ before upgrading; compare the exact
+    # candidate bytes from the clean install before any repair or reinstall.
+    if ((Hash-File $example) -ceq $exampleHash) { throw 'Не подготовлен отличающийся прежний образец для проверки обновления.' }
     Invoke-ExactInstaller -SkipServiceAcceptance
+    if ((Hash-File $example) -cne $exampleHash) { throw 'Обновление между версиями не установило образец кандидата.' }
+    Write-Host 'NSIS_UPGRADE_EXAMPLE_NATIVE=PASS'
     # Observe the upgrade itself before the service harness stops/restarts anything.
     Assert-RunningVersion $ExpectedVersion
     foreach ($old in $oldProcesses) {
@@ -523,12 +536,18 @@ if ($PreviousArtifactPath) {
     Assert-PreservedState
     Assert-NoWork
     if ($DowngradeArtifactPath) {
-        if ([version]$DowngradeVersion -ge [version]$ExpectedVersion) { throw 'Downgrade EXE должен быть ниже установленного.' }
         $lower = Assert-CompanionArtifact $DowngradeArtifactPath $DowngradeSourceSha $DowngradeVersion
         $beforePid = (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
         $beforeDowngrade = Get-InstallSnapshot
-        $p = Start-Process -FilePath $lower -ArgumentList '/S' -Wait -PassThru
-        if ($p.ExitCode -eq 0 -or (Get-ItemProperty $arp).DisplayVersion -cne $ExpectedVersion -or
+        $lines = @(Invoke-RefusalEvidence $lower.Path $lower.Sha256)
+        # F05: nonzero exit is insufficient. Require the exact new diagnostic
+        # from the tested lower installer, not an earlier log or unrelated error.
+        $reason = "nsis-upgrade-fail type=UpgradePreflightException message=Понижение версии запрещено: $ExpectedVersion → $DowngradeVersion."
+        $failures = @($lines | Where-Object { $_ -match ' nsis-upgrade-fail ' })
+        if ($failures.Count -ne 1 -or -not $failures[0].EndsWith($reason, [StringComparison]::Ordinal)) {
+            throw 'Не подтверждена точная причина отказа: понижение версии.'
+        }
+        if ((Get-ItemProperty $arp).DisplayVersion -cne $ExpectedVersion -or
             (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId -ne $beforePid) { throw 'Downgrade не блокирован до остановки.' }
         Assert-Snapshot $beforeDowngrade
         Assert-RunningVersion $ExpectedVersion
@@ -542,6 +561,7 @@ if ($PreviousArtifactPath) {
     else { Write-Host 'NSIS_LIVE_WORKER_NATIVE=PASS' }
 } else {
     Write-Host 'NSIS_UPGRADE_NATIVE=NOT_RUN (не предоставлен старый точный EXE)'
+    Write-Host 'NSIS_UPGRADE_EXAMPLE_NATIVE=NOT_RUN (нет перехода между версиями)'
     Write-Host 'NSIS_LIVE_WORKER_NATIVE=NOT_RUN (нет перехода между версиями)'
     Write-Host 'NSIS_DOWNGRADE_NATIVE=NOT_RUN (нет перехода между версиями)'
 }
