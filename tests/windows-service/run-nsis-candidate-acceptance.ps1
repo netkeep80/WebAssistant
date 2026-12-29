@@ -281,6 +281,32 @@ finally {
     Remove-Item -LiteralPath $outside
 }
 
+
+# #381: an existing state directory with real write rights must not be
+# accepted by clean install (before the residual program tree is moved).
+$stateWasAbsent = -not (Test-Path -LiteralPath $state)
+if ($stateWasAbsent) { New-Item -ItemType Directory -Path $state | Out-Null }
+$beforeStateAcl = Get-Acl -LiteralPath $state
+$unsafeAcl = Get-Acl -LiteralPath $state
+$usersSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$unsafeAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid, 'Write', 'None', 'None', 'Allow'))
+try {
+    Set-Acl -LiteralPath $state -AclObject $unsafeAcl
+    $changedAcl = (Get-Acl -LiteralPath $state).Sddl
+    for ($i = 0; $i -lt 2; $i++) {
+        $lines = @(Invoke-RefusalEvidence)
+        if (-not ($lines -match 'state-acl.*dangerous-allow')) { throw 'Нет точной диагностики опасного ACL.' }
+        Assert-ResidualUnchanged
+        Assert-NoWork
+        if ((Get-Acl -LiteralPath $state).Sddl -cne $changedAcl) { throw 'ACL изменён при отказе.' }
+    }
+} finally {
+    Set-Acl -LiteralPath $state -AclObject $beforeStateAcl
+    if ($stateWasAbsent) { [IO.Directory]::Delete($state) }
+}
+Write-Host 'NSIS_ACL_CLEAN_REFUSAL_NATIVE=PASS'
+
 Invoke-ExactInstaller
 $backups = @(Get-ChildItem -LiteralPath (Split-Path -Parent $install) -Directory -Filter 'WebAssistant.residual-*' | Where-Object { $_.FullName -notin $beforeBackups })
 if ($backups.Count -ne 1) { throw 'Ожидался один новый резервный каталог.' }
@@ -309,6 +335,71 @@ function Assert-PreservedState {
         if ((Hash-File $file) -cne $sentinels[$file]) { throw "Утрачен sentinel $file" }
     }
 }
+
+
+# #381: inherit-only (object inherit, no propagation) does not apply to
+# state itself or protected managed subdirectories. Keep it unchanged.
+$rootAcl = Get-Acl -LiteralPath $state
+$inheritOnly = Get-Acl -LiteralPath $state
+$inheritOnly.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid, 'Write', 'ObjectInherit', 'InheritOnly, NoPropagateInherit', 'Allow'))
+try {
+    Set-Acl -LiteralPath $state -AclObject $inheritOnly
+    $expectedAcl = (Get-Acl -LiteralPath $state).Sddl
+    Invoke-ExactInstaller
+    Assert-NoWork
+    Assert-PreservedState
+    if ((Get-Acl -LiteralPath $state).Sddl -cne $expectedAcl) { throw 'Изменён безопасный ACL.' }
+} finally { Set-Acl -LiteralPath $state -AclObject $rootAcl }
+
+# Environment-specific config is a runtime input, not just appsettings.json.
+$extraAclFile = Join-Path (Split-Path -Parent $config) ('appsettings.Acl-' + [Guid]::NewGuid().ToString('N') + '.json')
+[IO.File]::WriteAllText($extraAclFile, '{}')
+$extraAcl = Get-Acl -LiteralPath $extraAclFile
+$extraAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    $usersSid, 'Modify', 'Allow'))
+try {
+    Set-Acl -LiteralPath $extraAclFile -AclObject $extraAcl
+    $original = Get-InstallSnapshot
+    $extraBefore = (Get-Acl -LiteralPath $extraAclFile).Sddl
+    $extraHash = Hash-File $extraAclFile
+    $pidBefore = (Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId
+    $startBefore = (Get-Process -Id $pidBefore).StartTime
+    foreach ($marker in @('.nsis-work', '.nsis-work-v2')) {
+        New-TestWork
+        if ($marker -eq '.nsis-work') {
+            [IO.File]::WriteAllText((Join-Path $work $marker), 'WebAssistant.NSIS.Update.v1', [Text.Encoding]::ASCII)
+        } else { New-Item -ItemType Directory -Path (Join-Path $work $marker) | Out-Null }
+        New-Item -ItemType Directory -Path (Join-Path $work 'payload') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $work 'payload\fixture'), 'prepared')
+        $lines = @(Invoke-RefusalEvidence)
+        if (-not ($lines -match 'state-acl.*dangerous-allow')) { throw 'Нет диагностики ACL дополнительного файла.' }
+        Assert-NoWork
+        Assert-Snapshot $original
+        if ((Get-Acl -LiteralPath $extraAclFile).Sddl -cne $extraBefore -or
+            (Hash-File $extraAclFile) -cne $extraHash) { throw 'Изменён дополнительный конфиг или его ACL.' }
+        if ((Get-CimInstance Win32_Service -Filter "Name='WebAssistant'").ProcessId -ne $pidBefore -or
+            (Get-Process -Id $pidBefore).StartTime -ne $startBefore) { throw 'Служба перезапущена при раннем отказе.' }
+    }
+} finally { Remove-Item -LiteralPath $extraAclFile }
+
+# A directory with only inherit-only write permissions can still make a
+# future file mutable. There is no existing child to discover with a scan.
+$future = Join-Path (Split-Path -Parent $config) ('acl-future-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $future | Out-Null
+try {
+    $futureAcl = Get-Acl -LiteralPath $future
+    $futureAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $usersSid, 'Write', 'ObjectInherit', 'InheritOnly', 'Allow'))
+    Set-Acl -LiteralPath $future -AclObject $futureAcl
+    $lines = @(Invoke-RefusalEvidence)
+    if (-not ($lines -match 'state-acl.*dangerous-allow')) { throw 'Не проверено наследование будущего файла.' }
+    Assert-NoWork
+} finally { [IO.Directory]::Delete($future) }
+Invoke-ExactInstaller
+Assert-NoWork
+Assert-PreservedState
+Write-Host 'NSIS_ACL_REPAIR_AND_RETRY_NATIVE=PASS'
 
 # F02: empty work, interrupted v1 marker, valid v2 staging, unknown state.
 $cleanSnapshot = Get-InstallSnapshot
