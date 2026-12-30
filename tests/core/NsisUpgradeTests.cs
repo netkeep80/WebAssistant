@@ -7,6 +7,42 @@ namespace WebAssistant.CoreTests;
 public sealed class NsisUpgradeTests : IDisposable
 {
     [Fact]
+    public void WorkerImageDeniedAcceptsOnlyConfirmedExitOnTheSameHandle()
+    {
+        var calls = 0;
+        WindowsUpgradeEnvironment.CheckImageFailure(42, 17, true, 5, timeout =>
+        {
+            calls++;
+            Assert.InRange(timeout, 1u, 1000u);
+            return 0; // WAIT_OBJECT_0
+        });
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData(true, 5, 258)] // WAIT_TIMEOUT
+    [InlineData(true, 5, -1)]  // WAIT_FAILED
+    [InlineData(false, 5, 0)]  // service
+    [InlineData(true, 87, 0)]  // other error
+    public void UnconfirmedImageFailsClosed(bool worker, int error, int result)
+    {
+        var calls = 0;
+        var failure = Assert.Throws<UpgradePreflightException>(() =>
+            WindowsUpgradeEnvironment.CheckImageFailure(42, 17, worker, error, _ =>
+            {
+                calls++;
+                return unchecked((uint)result);
+            }));
+        Assert.Equal(worker && error == 5 ? 1 : 0, calls);
+        Assert.Contains("pid=42", failure.Message);
+        if (result == 258)
+        {
+            Assert.Contains("processWait=0x00000102", failure.Message);
+            Assert.Contains("повторите", WebAssistant.UpgradePreflight.Program.NsisReason(failure));
+        }
+    }
+
+    [Fact]
     public void NsisShowsUserReasonEvenWhenDiagnosticPathContains1072()
     {
         var error = new UpgradePreflightException(@"path=C:\data\1072") { UserMessage = "Проверьте доступ." };
@@ -344,6 +380,8 @@ public sealed class NsisStateFilePublicationTests
             Assert.Contains("доступ", message);
             Assert.Contains("Не удаляйте", message);
             Assert.Contains("администратору", message);
+            Assert.Contains("исправить права", message);
+            Assert.Contains("повторите установку", message);
             Assert.DoesNotContain(state, message);
             Assert.DoesNotContain("S-1-", message);
             Assert.DoesNotContain("0x", message);

@@ -119,6 +119,7 @@ function Invoke-ExactInstaller {
         $entry.DisplayName -cne $provenance.applicationName -or
         $entry.Publisher -cne $versionInfo.CompanyName -or
         $entry.InstallLocation -ne $install -or
+        $entry.DisplayIcon -ne ($uninstaller + ',0') -or
         $entry.UninstallString -ne ('"' + $uninstaller + '"')) {
         throw 'Неверная регистрация NSIS ARP.'
     }

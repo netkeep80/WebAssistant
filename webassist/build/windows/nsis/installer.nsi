@@ -287,7 +287,6 @@ Section "WebAssistant"
       Goto failed
     ${EndIf}
     DetailPrint "Неизвестные прежние файлы сохранены при необходимости. Путь указан в WebAssistant-UpgradePreflight.log в TEMP."
-    SetErrorLevel 0
     Goto done
   ${EndIf}
   !insertmacro RequireHelper --prepare-nsis-install
@@ -318,7 +317,6 @@ Section "WebAssistant"
   WriteRegStr HKLM "${ARP}" "DisplayName" "$R3"
   WriteRegStr HKLM "${ARP}" "DisplayVersion" "${WA_VERSION}"
   WriteRegStr HKLM "${ARP}" "Publisher" "$R5"
-  WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\WebAssistant.exe"
   WriteRegStr HKLM "${ARP}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${ARP}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKLM "${ARP}" "NoModify" 1
@@ -364,7 +362,6 @@ Section "WebAssistant"
   ${EndIf}
   ; Подтвердить версию, ответ запущенной службы и права созданных ею файлов.
   !insertmacro RequireHelper --verify-nsis
-  SetErrorLevel 0
   Goto done
 failed:
   DetailPrint "Установка не завершена. Сохранённые остатки не удаляются. При незавершённом обновлении сохраните журнал; повторите запуск после устранения причины. Не удаляйте рабочий каталог."
@@ -374,11 +371,18 @@ failed:
   ${Else}
     MessageBox MB_OK|MB_ICONSTOP "Ошибка установки «$ProductDisplayName».$\r$\n$\r$\n$FailureReason" /SD IDOK
   ${EndIf}
-  Abort
+  Quit
 done:
+  ; Значок MUI_UNICON есть и при установке поверх прежней версии.
+  ClearErrors
+  WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\uninstall.exe,0"
+  IfErrors 0 +2
+    DetailPrint "Не удалось обновить значок в списке приложений Windows."
+  SetErrorLevel 0
 SectionEnd
 
 Function un.onInit
+  StrCpy $FailureReason "Не удалось подтвердить версию или папку программы. Запустите установщик этой же версии для восстановления."
   ${IfNot} ${RunningX64}
     Goto failed
   ${EndIf}
@@ -391,6 +395,7 @@ Function un.onInit
   ; Сначала восстановить транзакцию новым установщиком, не удалять прежний комплект.
   !insertmacro CheckDirectory "$INSTDIR.nsis-update"
   ${If} $0 != -1
+    StrCpy $FailureReason "Сначала завершите обновление. Снова запустите установщик, которым начали обновление, затем повторите удаление."
     Goto failed
   ${EndIf}
   !insertmacro CheckDirectory "$INSTDIR"
@@ -409,11 +414,12 @@ Function un.onInit
   Return
 failed:
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Не подтверждена идентичность установки NSIS." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "Удаление не началось.$\r$\n$FailureReason" /SD IDOK
   Abort
 FunctionEnd
 
 Section "Uninstall"
+  StrCpy $FailureReason "Не удалось проверить службу. Попросите администратора проверить регистрацию службы WebAssistant."
   !insertmacro CheckDirectory "$INSTDIR"
   !include "check-dirs.nsh"
   !insertmacro CheckDirectory "$APPDATA\WebAssistant"
@@ -431,13 +437,14 @@ Section "Uninstall"
     ${If} $0 != '"$INSTDIR\WebAssistant.exe"'
       Goto failed
     ${EndIf}
-    ; Штатная остановка service/worker из действующей реализации.
+    StrCpy $FailureReason "Не удалось подтвердить остановку службы и сканера. Завершите сканирование, закройте программы для сканирования и повторите удаление.$\r$\n$\r$\nЕсли ошибка повторится, передайте администратору журнал:$\r$\n$TEMP\WebAssistant-UpgradePreflight.log"
     ClearErrors
     ExecWait '"$INSTDIR\WebAssistant.UpgradePreflight.exe" --stop-nsis' $0
     IfErrors failed
     ${If} $0 != 0
       Goto failed
     ${EndIf}
+    StrCpy $FailureReason "Не удалось удалить службу. Закройте окно «Службы» и повторите удаление."
     ClearErrors
     ExecWait '"$SYSDIR\sc.exe" delete WebAssistant' $0
     IfErrors failed
@@ -467,6 +474,7 @@ wait_service:
   ${EndIf}
 
 remove_payload:
+  StrCpy $FailureReason "Закройте программы, использующие файлы в $INSTDIR, и повторите удаление. Если ошибка повторится, попросите администратора проверить оставшиеся файлы."
   SetOutPath "$SYSDIR"
   !include "remove-files.nsh"
   !include "remove-dirs.nsh"
@@ -487,6 +495,7 @@ scan_root:
   Goto scan_root
 root_clear:
   FindClose $0
+  StrCpy $FailureReason "Не удалось завершить очистку. Попросите администратора проверить папку $INSTDIR и запись приложения в Windows."
   ClearErrors
   Delete "$INSTDIR\uninstall.exe"
   IfErrors failed
@@ -501,7 +510,7 @@ root_clear:
   Goto done
 failed:
   SetErrorLevel 1
-  MessageBox MB_OK|MB_ICONSTOP "Удаление не завершено. Конфигурация и данные сохранены. Проверьте службу и файлы." /SD IDOK
-  Abort
+  MessageBox MB_OK|MB_ICONSTOP "Удаление не завершено. Настройки и данные сохранены.$\r$\n$\r$\n$FailureReason" /SD IDOK
+  Quit
 done:
 SectionEnd

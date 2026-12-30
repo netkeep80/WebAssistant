@@ -121,6 +121,18 @@ reject_match() {
     fi
 }
 grep -Fq 'RequestExecutionLevel admin' installer.nsi
+grep -Fq '!define MUI_UNICON "branding\webassistant-icon.ico"' installer.nsi
+sed -n '/^Section "WebAssistant"$/,/^SectionEnd$/p' installer.nsi |
+    sed -n '/^done:$/,$p' | grep -Fq 'WriteRegStr HKLM "${ARP}" "DisplayIcon" "$INSTDIR\uninstall.exe,0"'
+# Ошибка удаления должна закрыть мастер с ошибкой и без страницы «Удаление прервано».
+sed -n '/^Section "Uninstall"$/,/^SectionEnd$/p' installer.nsi |
+    awk '/WebAssistant-UpgradePreflight\.log/ && /повторите удаление/ { hint=1 }
+         /^failed:$/ { failed=1 }
+         /SetErrorLevel 1$/ && failed { error=1 }
+         /MessageBox .*\$FailureReason.*\/SD IDOK/ && error { shown=1 }
+         /^  Quit$/ && shown { quit=1 }
+         /^  Abort/ { abort=1 }
+         END { exit !(hint && quit && !abort) }'
 grep -Fq 'CRCCheck force' installer.nsi
 # Native Windows makensis splits File wildcards on backslashes, not forward slashes.
 # Linux makensis also accepts the documented NSIS source path syntax.
