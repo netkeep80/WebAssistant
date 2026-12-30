@@ -890,7 +890,7 @@
         ".github/workflows/installer-acceptance.yml",
         "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs",
         "tests/core/NsisResidualInstallTests.cs",
-        "tests/distribution/nsis-candidate.test.sh",
+        "tests/core/ProductAutonomyTests.cs",
         "tests/windows-service/naps2-runtime-integrity.ps1",
         "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
         "tests/core/NsisUpgradeTests.cs"

@@ -128,12 +128,15 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nsis=3.09-4ubuntu1
+          # Hosted runners can default to a newer SDK. Keep both exports on 10.
+          mkdir "$RUNNER_TEMP/nsis"
+          echo '{"sdk":{"version":"10.0.100","rollForward":"latestFeature"}}' > "$RUNNER_TEMP/nsis/global.json"
           build_nsis() {
-            local export_root="$RUNNER_TEMP/$1-export" output="$RUNNER_TEMP/$1-artifacts"
+            local export_root="$RUNNER_TEMP/nsis/$1-export" output="$RUNNER_TEMP/$1-artifacts"
             mkdir "$export_root"
             cp -a "$2/." "$export_root/"
             test -f "$export_root/build/windows/upgrade-preflight/WebAssistant.UpgradePreflight.csproj"
-            WEBASSISTANT_SOURCE_SHA="$3" bash "$export_root/build/windows/nsis/package.sh" "$output"
+            (cd "$export_root" && dotnet --version && WEBASSISTANT_SOURCE_SHA="$3" bash build/windows/nsis/package.sh "$output")
             local version
             version="$(tr -d '\r\n' < "$export_root/VERSION")"
             (cd "$output" && sha256sum --check "WebAssistant-win-x64-nsis-$version.exe.sha256")
