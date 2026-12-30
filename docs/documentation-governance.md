@@ -9,13 +9,13 @@
 | Обзор продукта и текущие возможности | `README.md`, `webassist/README.md` | код продукта, сценарии сборки и упаковки, текущая принятая пара, кандидат v0.3 | проверки актуального продуктового контракта + аудит PR |
 | REST API, сканирование, файловый обмен, диагностика, CORS | `webassist/docs/api.md` | `webassist/src/WebAssistant/Http/**`, прикладные службы сканирования и файлового обмена | `repo-guard` cochange для известных поверхностей API + тесты |
 | Конфигурация времени выполнения и пакета | `webassist/docs/configuration.md`, `webassist/docs/appsettings.schema.json`, соответствующие разделы `webassist/README.md` | `WebAssistantRuntimeOptions.cs`, `AppSettingsBootstrap.cs`, `WindowsConfigurationLifecycle.cs`, `build/windows/upgrade-preflight/NsisUpgrade.cs`, `build/windows/upgrade-preflight/NsisResidualInstall.cs`, `FileSystemRootRegistry.cs`, `build/common/default-appsettings.json` | несколько независимых блокирующих cochange-правил: одного обновлённого документа недостаточно |
-| Установка и служба Windows | `webassist/docs/windows-service.md`, `webassist/docs/installation-guide.md` | упаковка Windows, WiX и реализация службы | целевые тесты + аудит документации |
+| Установка и служба Windows | `webassist/docs/windows-service.md`, `webassist/docs/installation-guide.md` | упаковка Windows, NSIS и реализация службы | целевые тесты + аудит документации |
 | Установка и служба Linux | `webassist/docs/linux-service.md`, `webassist/docs/installation-guide.md` | упаковка Linux, install scripts и systemd | целевые тесты + аудит документации |
 | Схема настроек сканера | `webassist/docs/scanner-settings.schema.json`, раздел настроек сканера в `webassist/docs/api.md` | DTO, handlers и adapters настроек сканера | существующий cochange + тесты |
 | Происхождение зависимостей | `webassist/vendor/naps2/README.md` | принадлежащие репозиторию package/provenance NAPS2 | тесты зависимостей + аудит документации |
 | Язык документации | `webassist/docs/documentation-language-policy.md` | политика документации | проверки соблюдения языковой политики + аудит PR |
 | Кандидатная семантическая основа | `contracts/webassistant-contract-v0.3.json`, `contracts/webassistant-conformance-v0.3.json` | семантические изменения в области кандидата | GovernanceGrant + целевой cochange/evidence |
-| Текущая принятая основа | пути из `contract_conformance.current` в `repo-policy.json`; сейчас v0.2.1 | принятая пара contract/conformance | неизменяемая история; обычный feature PR её не переписывает |
+| Текущая принятая основа | пути из `contract_conformance.current` в `repo-policy.json`; сейчас v0.2.2 | принятая пара contract/conformance | неизменяемая история; обычный feature PR её не переписывает |
 
 ## Что не считается текущим описанием продукта
 

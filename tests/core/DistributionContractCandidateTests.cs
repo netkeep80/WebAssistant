@@ -7,8 +7,8 @@ public sealed class DistributionContractCandidateTests
 {
     private const string BaselineContractPath = "contracts/webassistant-contract-v0.2.json";
     private const string BaselineConformancePath = "contracts/webassistant-conformance-v0.2.json";
-    private const string CurrentContractPath = "contracts/webassistant-contract-v0.2.1.json";
-    private const string CurrentConformancePath = "contracts/webassistant-conformance-v0.2.1.json";
+    private const string CurrentContractPath = "contracts/webassistant-contract-v0.2.2.json";
+    private const string CurrentConformancePath = "contracts/webassistant-conformance-v0.2.2.json";
     private const string CandidateContractPath = "contracts/webassistant-contract-v0.3.json";
     private const string CandidateConformancePath = "contracts/webassistant-conformance-v0.3.json";
     private const string PatchedSdkPath = "webassist/vendor/nuget/WebAssistant.NAPS2.Sdk.1.3.0-webassistant.8.450cba65.nupkg";
@@ -96,7 +96,7 @@ public sealed class DistributionContractCandidateTests
             RequiredString(candidateContract.RootElement, "schema"),
             RequiredString(candidateConformance.RootElement, "contract"));
 
-        AssertCurrentAuthorityIsMaintenanceV021(policy.RootElement);
+        AssertCurrentAuthorityIsMaintenanceV022(policy.RootElement);
         AssertBaselineRequirementsArePreservedExceptExplicitSupersession(
             baselineContract.RootElement,
             candidateContract.RootElement);
@@ -278,7 +278,7 @@ public sealed class DistributionContractCandidateTests
         Assert.DoesNotContain("Опциональный query parameter", api, StringComparison.Ordinal);
     }
 
-    private static void AssertCurrentAuthorityIsMaintenanceV021(JsonElement policy)
+    private static void AssertCurrentAuthorityIsMaintenanceV022(JsonElement policy)
     {
         var current = policy
             .GetProperty("contract_conformance")

@@ -35,8 +35,6 @@
     "webassist/build/windows/installer/branding/WebAssistant.IconGenerator/Program.cs",
     "webassist/install/linux/install.sh",
     "webassist/install/linux/uninstall.sh",
-    "webassist/install/windows/install.bat",
-    "webassist/install/windows/install.ps1",
     "webassist/vendor/nuget/WebAssistant.NAPS2.Sdk.1.3.0-webassistant.8.450cba65.nupkg",
     "webassist/vendor/nuget/WebAssistant.NAPS2.Sdk.Worker.Win32.1.3.0-webassistant.2.450cba65.nupkg",
     "tests/core/BaselineContractTests.cs",
@@ -46,7 +44,6 @@
     ".github/workflows/linux-systemd.yml",
     ".github/workflows/windows-service.yml",
     "tests/core/SystemServiceProductTests.cs",
-    "tests/core/WindowsPowerShellCompatibilityTests.cs",
     "tests/core/RuntimeOptionsTests.cs",
     "tests/windows-service/run-service-acceptance.ps1",
     "tests/windows-service/run-installer-acceptance.ps1",
@@ -151,7 +148,6 @@
     "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
     "tests/core/NsisUpgradeTests.cs",
     "tests/core/AppSettingsBootstrapTests.cs",
-    "webassist/install/windows/uninstall.ps1",
     "webassist/build/windows/upgrade-preflight/Program.cs",
     "webassist/build/distribution/remote-publish.sh",
     "webassist/build/distribution/publish-ssh.sh",
@@ -262,7 +258,7 @@
       ],
       "evidence": [
         "tests/core/SystemServiceProductTests.cs",
-        "tests/core/WindowsPowerShellCompatibilityTests.cs",
+        "tests/windows-service/run-installer-acceptance.ps1",
         ".github/workflows/linux-systemd.yml",
         ".github/workflows/windows-service.yml"
       ]
@@ -821,8 +817,6 @@
         "webassist/build/common/appsettings.example.json",
         "webassist/build/windows/nsis/Program.cs",
         "webassist/build/windows/nsis/installer.nsi",
-        "webassist/install/windows/install.ps1",
-        "webassist/install/windows/uninstall.ps1",
         "webassist/docs/configuration.md",
         "webassist/docs/windows-service.md",
         "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
