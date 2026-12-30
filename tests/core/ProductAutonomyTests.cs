@@ -179,9 +179,6 @@ public sealed class ProductAutonomyTests
                 $"Отсутствует автономный сценарий export root: {relativePath}");
         }
 
-        // Временный режим и хранение сборок в GitLab окончательно удалены.
-        Assert.DoesNotContain("WEBASSISTANT_NSIS_CANDIDATE", pipeline, StringComparison.Ordinal);
-        Assert.DoesNotContain("build-windows-nsis-candidate:", pipeline, StringComparison.Ordinal);
         Assert.DoesNotContain("  artifacts:", pipeline, StringComparison.Ordinal);
         Assert.DoesNotContain("expire_in:", pipeline, StringComparison.Ordinal);
         var variables = GetTopLevelYamlBlock(pipeline, "variables");
@@ -305,9 +302,8 @@ public sealed class ProductAutonomyTests
         Assert.Contains("/var/log/webassistant", linux, StringComparison.Ordinal);
         Assert.Contains("/var/lib/webassistant", linux, StringComparison.Ordinal);
 
-        Assert.DoesNotContain("installer создаёт default", windows, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NSIS создаёт рабочий файл в ProgramData, если он ещё отсутствует", windows);
         Assert.DoesNotContain("installer записывает JSON-конфигурацию", linux, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("устанавливает default appsettings", windows, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -402,10 +398,10 @@ public sealed class ProductAutonomyTests
     }
 
     [Fact]
-    public async Task DevelopmentRepo_NsisCandidate_UsesExactSeedAndEvidenceAndFailsClosed()
+    public async Task DevelopmentRepo_Nsis_UsesExactSeedAndEvidenceAndFailsClosed()
     {
         if (!OperatingSystem.IsLinux()) return;
-        var script = Path.Combine(FindRepositoryRoot(), "tests", "distribution", "nsis-candidate.test.sh");
+        var script = Path.Combine(FindRepositoryRoot(), "tests", "distribution", "nsis-package.test.sh");
         var info = new ProcessStartInfo("bash")
         {
             RedirectStandardOutput = true,
@@ -421,8 +417,8 @@ public sealed class ProductAutonomyTests
         try { await process.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException) { process.Kill(entireProcessTree: true); throw; }
         Assert.True(process.ExitCode == 0,
-            $"NSIS candidate orchestration failed. stdout: {await stdout}\\nstderr: {await stderr}");
-        Assert.Contains("NSIS candidate packaging orchestration with mocked tools: PASS",
+            $"NSIS packaging failed. stdout: {await stdout}\\nstderr: {await stderr}");
+        Assert.Contains("NSIS_PACKAGE_MOCK=PASS",
             await stdout, StringComparison.Ordinal);
     }
 

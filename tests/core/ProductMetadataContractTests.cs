@@ -34,16 +34,13 @@ public sealed class ProductMetadataContractTests
         var contract = ReadRequired("contracts/webassistant-contract-v0.3.json");
         var conformance = ReadRequired("contracts/webassistant-conformance-v0.3.json");
 
-        Assert.Contains("effective installer basename", contract, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("product-metadata.json", contract, StringComparison.Ordinal);
         Assert.Contains("webassist/VERSION", contract, StringComparison.Ordinal);
         Assert.Contains("metadataMode", conformance, StringComparison.Ordinal);
         Assert.Contains("ProductMetadataContractTests.cs", conformance, StringComparison.Ordinal);
 
-        Assert.DoesNotContain(
-            "Canonical installer artifacts имеют имена WebAssistant-win-x64-<VERSION>.exe и WebAssistant-linux-x64-<VERSION>.zip",
-            contract,
-            StringComparison.Ordinal);
+        Assert.Contains("<effective installer basename>-win-x64-nsis-<VERSION>.exe", contract);
+        Assert.Contains("<effective installer basename>-linux-x64-<VERSION>.zip", contract);
     }
 
     [Fact]

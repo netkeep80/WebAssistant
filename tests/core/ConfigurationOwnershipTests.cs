@@ -103,24 +103,6 @@ public sealed class ConfigurationOwnershipTests
     }
 
     [Fact]
-    public void WindowsInstaller_UsesPersistentConfigAndExplicitPurgeSwitch()
-    {
-        var install = ReadRequired("webassist/install/windows/install.ps1");
-        var uninstall = ReadRequired("webassist/install/windows/uninstall.ps1");
-
-        Assert.Contains("$configDirectory = Join-Path $stateRoot \"config\"", install, StringComparison.Ordinal);
-        Assert.Contains("$configFile = Join-Path $configDirectory \"appsettings.json\"", install, StringComparison.Ordinal);
-        Assert.Contains("Copy-Item -LiteralPath $legacyConfigFile -Destination $configFile", install, StringComparison.Ordinal);
-        Assert.Contains("persistent appsettings.json", install, StringComparison.Ordinal);
-        Assert.Contains("appsettings.example.json", install, StringComparison.Ordinal);
-
-        Assert.Contains("[switch]$PurgeConfig", uninstall, StringComparison.Ordinal);
-        Assert.Contains("persistent configuration", uninstall, StringComparison.Ordinal);
-        Assert.Contains("$runtimeDataDirectory", uninstall, StringComparison.Ordinal);
-        Assert.DoesNotContain("Remove-Item $dataRoot -Recurse -Force", uninstall, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void FullExample_CoversCurrentConfigurationSurface()
     {
         var example = ReadRequired("webassist/build/common/appsettings.example.json");

@@ -207,6 +207,9 @@ grep -Fq 'GetTempFileName $HelperRoot "$PROGRAMFILES64"' installer.nsi
 reject_match -Fq '!insertmacro RequireAbsent "$INSTDIR"' installer.nsi
 reject_match -iFq 'msiexec' installer.nsi
 reject_match -Eq '^[[:space:]]*RMDir[[:space:]]+/r' installer.nsi
+# Заголовок мастера совпадает с именем продукта и при экранировании спецсимволов.
+name="$(sed -n 's/^Name //p' metadata.nsh)"
+[[ -n "$name" && "$name" == "$(sed -n 's/^Caption //p' metadata.nsh)" ]]
 if [[ "${MOCK_MODE:-}" == metadata ]]; then
     grep -Fxq -- 'Name "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}${U+24}INSTDIR ${U+24}${U+24}{WA_VERSION} ${U+24}${U+24}%PATH% ${U+24}${U+24}(^Name) ${U+24}${U+24}${U+24}${U+24} ${U+24}${U+24}\n \${U+24}\" конец\"' metadata.nsh
     grep -Fxq -- 'VIAddVersionKey /LANG=1049 "ProductName" "Тест ${U+24}\"имя${U+24}\" ${U+24}\'\''апостроф${U+24}\'\'' ${U+24}\`метка${U+24}\` ${U+24}INSTDIR ${U+24}{WA_VERSION} ${U+24}%PATH% ${U+24}(^Name) ${U+24}${U+24} ${U+24}\n \${U+24}\" конец\"' metadata-version.nsh
@@ -220,7 +223,7 @@ artifact="$(sed -n 's/^!define WA_ARTIFACT "\(.*\)"$/\1/p' metadata.nsh)"
 if [[ -n "${REAL_MAKENSIS:-}" ]]; then
     "$REAL_MAKENSIS" "$@"
 else
-    printf 'MZmock-candidate' > "$artifact"
+    printf 'MZmock-nsis' > "$artifact"
 fi
 MAKENSIS
 chmod +x "$tmp/bin/"*
@@ -259,7 +262,7 @@ if WEBASSISTANT_MAKENSIS_EXE="$tmp/missing-makensis" bash "$producer" "$tmp/miss
     exit 1
 fi
 if [[ -n "${REAL_MAKENSIS:-}" ]]; then
-    echo 'NSIS candidate native compiler with synthetic payload: PASS (not installed)'
+    echo 'NSIS_PACKAGE_NATIVE=PASS (synthetic payload, not installed)'
 else
-    echo 'NSIS candidate packaging orchestration with mocked tools: PASS'
+    echo 'NSIS_PACKAGE_MOCK=PASS'
 fi

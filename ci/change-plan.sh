@@ -126,7 +126,6 @@ for path in "${paths[@]}"; do
       ;;
 
     webassist/build/windows/*|\
-    webassist/install/windows/*|\
     tests/windows-service/run-installer-acceptance.ps1)
       require_windows_platform
       installer_windows=true
