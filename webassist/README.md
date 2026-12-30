@@ -9,14 +9,14 @@
 Канонические упаковщики читают это значение и формируют версионированные артефакты по фактическому базовому имени установщика:
 
 ```text
-Windows: <installerBaseName>-win-x64-<VERSION>.exe
+Windows: <installerBaseName>-win-x64-nsis-<VERSION>.exe
 Linux:   <installerBaseName>-linux-x64-<VERSION>.zip
 ```
 
 При отсутствии переопределения метаданных продукта публичное значение `installerBaseName` по умолчанию равно `WebAssistant`, поэтому обычная сборка через GitHub или вручную по-прежнему даёт:
 
 ```text
-Windows: WebAssistant-win-x64-<VERSION>.exe
+Windows: WebAssistant-win-x64-nsis-<VERSION>.exe
 Linux:   WebAssistant-linux-x64-<VERSION>.zip
 ```
 
@@ -45,11 +45,11 @@ src/WebAssistant/product-metadata.json
 }
 ```
 
-Все поля кроме `schema` необязательны и наследуют публичные значения по умолчанию. Неизвестные поля, другая `schema`, пустые или некорректные значения и непереносимый `installerBaseName` приводят к остановке сборки до создания канонического артефакта. Поля `applicationName`, `fileDescription` и `companyName` дополнительно не могут содержать `;`, потому что эти значения передаются в WiX через разделённый точкой с запятой `DefineConstants`; `ProductMetadataResolver` отклоняет такие входные данные до публикации и упаковки. Поля `version`, имя службы, имя исполняемого файла, пути установки и идентификаторы жизненного цикла WiX намеренно отсутствуют в контракте метаданных.
+Необязательные поля наследуют значения по умолчанию. Сборка отклоняет другую `schema`, неизвестные поля, пустые или некорректные значения и непереносимый `installerBaseName`. Для `applicationName`, `fileDescription` и `companyName` сохраняется запрет на точку с запятой.
 
 Публичный GitHub-репозиторий специально игнорирует `webassist/src/WebAssistant/product-metadata.json` через `.gitignore` корня разработки. При копировании содержимого `webassist` это правило не переносится: локальный `.gitignore` продукта не запрещает этот путь. Поэтому downstream-репозиторий GitLab может хранить собственный `src/WebAssistant/product-metadata.json` и использовать другую идентичность продукта без изменения сценариев упаковки. Различаются данные, а не код упаковки.
 
-Фактические метаданные применяются к метаданным файла и продукта .NET, отображаемой идентичности Windows WiX/ARP, человекочитаемому описанию службы Linux и базовому имени канонических артефактов. Технические идентификаторы остаются стабильными: `WebAssistant.exe`, Windows Service `WebAssistant`, Linux unit `webassist.service`, пути установки и идентификаторы жизненного цикла пакета и bundle WiX не переименовываются через переопределение брендинга.
+Метаданные задают имя и описание продукта в Windows, описание службы Linux и базовое имя установщика. Исполняемый файл `WebAssistant.exe`, служба `WebAssistant`, модуль `webassist.service`, версия и пути установки от них не зависят.
 
 Provenance итогового артефакта фиксирует `metadataMode` (`defaults` или `override`), фактические `applicationName`, `installerBaseName`, `metadataInputSha256` и `effectiveMetadataSha256`. Метаданные разрешаются до публикации, упаковки и вычисления контрольной суммы; исправление брендинга после сборки не используется.
 
@@ -68,7 +68,7 @@ WebAssistant устанавливается как общесистемная с
 - в Windows WIA и TWAIN перечисляются независимо; успешные конечные точки обеих подсистем объединяются, а частичный сбой одной подсистемы не скрывает успешную часть;
 - поддерживает `auto`, явно заданные `flatbed`, `feeder` и двустороннее сканирование через единый `POST /v1/scan`;
 - явно заданный `flatbed` или `feeder` не имеет скрытого fallback на другой источник;
-- `auto` выбирает доступный работоспособный источник. При завершившемся отказе ADF до первой страницы и подтверждённой поддержке стекла допустима одна альтернативная попытка при типизированном отсутствии страниц, ошибке обмена, замятии, открытой крышке, отказе поддержки податчика на стадии получения страниц или прежнем ограниченном случае SANE `INVAL` при неизвестном состоянии бумаги. Для TWAIN технический отказ с нулём выданных изображений пока не доказывает нулевое получение страниц даже без `PageStart`; расширенный переход запрещён, прежний типизированный исход пустого податчика сохранён. При неизвестном числе страниц, частичном получении, ошибке PDF, отмене или неподтверждённом завершении worker переключения нет; первичный отказ сохраняется в журнале даже при итоговом успехе. Успешный PDF со стекла не доказывает, что документ не остался в податчике;
+- `auto` выбирает доступный работоспособный источник. При завершившемся отказе ADF до первой страницы и подтверждённой поддержке стекла можно один раз переключиться на стекло при типизированном отсутствии страниц, ошибке обмена, замятии, открытой крышке, отказе поддержки податчика на стадии получения страниц или прежнем ограниченном случае SANE `INVAL` при неизвестном состоянии бумаги. Для TWAIN технический отказ с нулём выданных изображений пока не доказывает нулевое получение страниц даже без `PageStart`; расширенный переход запрещён, прежний типизированный исход пустого податчика сохранён. При неизвестном числе страниц, частичном получении, ошибке PDF, отмене или неподтверждённом завершении worker переключения нет; первичный отказ сохраняется в журнале даже при итоговом успехе. Успешный PDF со стекла не доказывает, что документ не остался в податчике;
 - выполняет не более одной физической операции сканирования одновременно;
 - возвращает безопасную причину отказа, стабильный код, известную стадию и идентификатор операции для поиска в журнале; панель показывает рекомендации и раскрываемые технические сведения. Общий сбой обмена не считается доказательством пустого податчика;
 - возвращает один необработанный `application/pdf`, содержащий все страницы одной физической операции;
@@ -118,7 +118,7 @@ src/WebAssistant/appsettings.json отсутствует
   -> упаковщик включает build/common/default-appsettings.json
 ```
 
-На Windows package-time `appsettings.json` является только installer input. MSI устанавливает его непосредственно как `%ProgramData%\WebAssistant\config\appsettings.json`; новой копии `appsettings.json` в Program Files нет. При первом переходе со старой версии legacy bytes из Program Files копируются в ProgramData preflight-стадией до MSI, а существующий persistent config не заменяется install/upgrade/repair/reinstall. Обычный uninstall сохраняет его.
+В Windows постоянный файл настроек (`persistent config`) находится в `%ProgramData%\WebAssistant\config\appsettings.json`. NSIS создаёт его только при отсутствии. При обновлении и переустановке он сохраняется. Переход со старого MSI описан в [инструкции](docs/installation-guide.md).
 
 На Linux рабочие `appsettings*.json` из прежнего `/opt/webassist` переносятся в `/etc/webassist` до destructive replacement без изменения байтов; существующая постоянная конфигурация сохраняется, конфликтующие legacy-байты архивируются отдельно. Удаление конфигурации требует явного `--purge-config`; `--purge-data` её не удаляет.
 
@@ -173,24 +173,20 @@ WebAssistant пишет собственные технические событ
 ### Windows
 
 ```bat
-build\windows\package.bat
+build\windows\nsis\package.bat
 ```
 
 Результат по умолчанию находится в `artifacts/windows-x64/`:
 
 ```text
-<installerBaseName>-win-x64-<VERSION>.exe
-<installerBaseName>-win-x64-<VERSION>.exe.sha256
-<installerBaseName>-win-x64-<VERSION>.exe.provenance.json
+<installerBaseName>-win-x64-nsis-<VERSION>.exe
+<installerBaseName>-win-x64-nsis-<VERSION>.exe.sha256
+<installerBaseName>-win-x64-nsis-<VERSION>.exe.provenance.json
 ```
 
-При публичных значениях по умолчанию `<installerBaseName>` равен `WebAssistant`. Упаковщик собирает самодостаточный `win-x64` payload, внутренний MSI и итоговый WiX 7 Burn EXE. Внутренний MSI является промежуточным результатом сборки; пользовательским установочным артефактом является только версионированный EXE.
+В Linux тот же EXE собирается командой `bash build/windows/nsis/package.sh`. Оба способа вызывают один упаковщик на .NET 10 и NSIS 3.09. Прежняя команда `build\windows\package.bat` перенаправляет вызов в NSIS.
 
-Интерактивный установщик Windows по умолчанию использует принадлежащую репозиторию русскую локализацию `build/windows/installer/localization/ru-RU.wxl`. Единственный созданный вручную источник графической идентичности — `build/windows/installer/branding/webassistant-icon.svg`. Во время канонической упаковки принадлежащий репозиторию генератор воспроизводимо строит из него ICO с кадрами 16×16, 32×32, 48×48 и 256×256 для bundle EXE / Installed Apps, а также PNG 64×64 для `WixStandardBootstrapperApplication`. Локальный графический редактор или внешний конвертер, зависящий от машины, для сборки не требуется. `product-metadata.json` управляет только текстовой отображаемой идентичностью; `WebAssistant.exe`, Windows Service `WebAssistant`, `netkeep80.WebAssistant.Bundle` и `netkeep80.WebAssistant` остаются стабильными техническими идентификаторами жизненного цикла.
-
-Для ручной сборки NSIS под Windows используйте `build\windows\nsis\package.bat`. См. [сборку и испытания NSIS](docs/gitlab-distribution.md#nsis-ручная-сборка-и-нативная-приёмка).
-
-Для машины сборки требуется .NET SDK 10 и инструментарий WiX, управляемый проектами установщика в репозитории. Canonical `build\windows\package.bat` один раз разрешает конкретный `dotnet.exe`, содержащий SDK 10: сначала проверяет стандартный `%ProgramFiles%\\dotnet\\dotnet.exe`, затем доступные кандидаты из текущего `PATH`; если SDK 10 отсутствует, выполняет `winget install Microsoft.DotNet.SDK.10` и после установки снова проверяет стандартный каталог напрямую, не ожидая обновления `PATH` текущего процесса. Выбранный executable передаётся в `package.ps1` через `WEBASSISTANT_DOTNET_EXE` и остаётся единственным .NET SDK authority для всех `run/publish/build` и provenance внутри этой packaging transaction. На целевой рабочей станции заранее установленный .NET Runtime или SDK не требуется.
+См. [требования к инструментам и проверку установщика](docs/gitlab-distribution.md#nsis-ручная-сборка-и-нативная-приёмка).
 
 ### Linux
 
@@ -230,10 +226,10 @@ WEBASSISTANT_ALLOW_DOTNET_BOOTSTRAP=0 ./build/linux/package.sh
 Администратор запускает канонический артефакт:
 
 ```text
-<installerBaseName>-win-x64-<VERSION>.exe
+<installerBaseName>-win-x64-nsis-<VERSION>.exe
 ```
 
-При публичных значениях по умолчанию это `WebAssistant-win-x64-<VERSION>.exe`. Установщик запрашивает повышение прав, выполняет общесистемную установку в Program Files, регистрирует и автоматически запускает Windows Service `WebAssistant`, а также регистрирует фактическую отображаемую идентичность продукта в Installed Apps / Programs and Features. Подробности: [`docs/windows-service.md`](docs/windows-service.md).
+По умолчанию файл называется `WebAssistant-win-x64-nsis-<VERSION>.exe`. Запустите его с повышением прав. Действия при обновлении, переходе с MSI и удалении описаны в [инструкции по установке](docs/installation-guide.md).
 
 ### ALT Linux 10.1
 
@@ -285,7 +281,7 @@ artifacts/installation-guide/WebAssistant-Installation-Guide.pdf
 
 Каталог `webassist/` переносится целиком в корень самостоятельного GitLab-репозитория. Его `.gitlab-ci.yml` не зависит от GitHub API, GitHub SHA и файлов выше корня продукта. `CI_COMMIT_SHA` в данных происхождения означает **коммит самого GitLab-репозитория**, из которого выполнена сборка.
 
-В одном образе Linux задания `build-altlinux-release` и `build-windows-release` готовят ZIP и NSIS EXE. Задание `publish-release-version` проверяет оба комплекта и публикует VERSION. См. [обновление NSIS](docs/windows-service.md#обновление-nsis--nsis-кандидат) и [действия после отказа](docs/windows-service.md#восстановление-после-отказа).
+В одном образе Linux задания `build-altlinux-release` и `build-windows-release` готовят ZIP и NSIS EXE. Задание `publish-release-version` проверяет оба комплекта и публикует VERSION. См. [обновление NSIS](docs/windows-service.md#обновление-nsis--nsis) и [действия после отказа](docs/windows-service.md#восстановление-после-отказа).
 
 ### Порядок первичной настройки
 

@@ -85,6 +85,16 @@ public sealed class NsisResidualInstallTests : IDisposable
     }
 
     [Fact]
+    public void RemovalHintUsesOnlyOneVisibleRegisteredName()
+    {
+        Assert.Equal("Old name", NsisResidualInstall.RemovalName(["Old name", "OLD NAME"]));
+        Assert.Null(NsisResidualInstall.RemovalName([]));
+        Assert.Null(NsisResidualInstall.RemovalName(["First", "Second"]));
+        Assert.Null(NsisResidualInstall.RemovalName(["\r\nNext line"]));
+        Assert.Null(NsisResidualInstall.RemovalName([new string('x', 201)]));
+    }
+
+    [Fact]
     public void BundleOwnership_IsTechnicalIdentityNotDisplayName()
     {
         Assert.True(NsisResidualInstall.IsBundleOwner(new[] { "{00000000-0000-0000-0000-000000000000}", NsisResidualInstall.BundleUpgradeCode }));

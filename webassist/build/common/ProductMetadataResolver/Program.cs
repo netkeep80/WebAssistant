@@ -20,7 +20,7 @@ internal static class Program
     private static readonly HashSet<string> AllowedProperties =
         new(["schema", .. MetadataFields], StringComparer.Ordinal);
 
-    private static readonly HashSet<string> WixDefineBoundFields =
+    private static readonly HashSet<string> RestrictedTextFields =
         new(["applicationName", "fileDescription", "companyName"], StringComparer.Ordinal);
 
     private static readonly Regex InstallerBaseNamePattern =
@@ -201,10 +201,10 @@ internal static class Program
             throw new InvalidDataException($"Product metadata field '{field}' contains control characters.");
         }
 
-        if (WixDefineBoundFields.Contains(field) && value.Contains(';', StringComparison.Ordinal))
+        if (RestrictedTextFields.Contains(field) && value.Contains(';', StringComparison.Ordinal))
         {
             throw new InvalidDataException(
-                $"Product metadata field '{field}' must not contain ';' because WiX DefineConstants uses semicolon as a delimiter.");
+                $"Product metadata field '{field}' must not contain ';'.");
         }
 
         if (value.EnumerateRunes().Take(257).Count() > 256)

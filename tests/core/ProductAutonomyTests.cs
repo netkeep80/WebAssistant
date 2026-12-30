@@ -261,7 +261,7 @@ public sealed class ProductAutonomyTests
         var root = FindRepositoryRoot();
         var readme = File.ReadAllText(Path.Combine(root, "webassist", "README.md"));
 
-        Assert.Contains("WebAssistant-win-x64-<VERSION>.exe", readme, StringComparison.Ordinal);
+        Assert.Contains("WebAssistant-win-x64-nsis-<VERSION>.exe", readme, StringComparison.Ordinal);
         Assert.Contains("WebAssistant-linux-x64-<VERSION>.zip", readme, StringComparison.Ordinal);
         Assert.Contains(".gitlab-ci.yml", readme, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("build/linux/package.sh", readme, StringComparison.Ordinal);
@@ -299,7 +299,7 @@ public sealed class ProductAutonomyTests
         Assert.Contains("/etc/webassist/appsettings.json", linux, StringComparison.Ordinal);
         Assert.Contains("Существующая постоянная конфигурация не заменяется", linux, StringComparison.Ordinal);
         Assert.Contains("--purge-config", linux, StringComparison.Ordinal);
-        Assert.Contains("WebAssistant-win-x64-<VERSION>.exe", windows, StringComparison.Ordinal);
+        Assert.Contains("WebAssistant-win-x64-nsis-<VERSION>.exe", windows, StringComparison.Ordinal);
         Assert.Contains("WebAssistant-linux-x64-<VERSION>.zip", linux, StringComparison.Ordinal);
         Assert.Contains("ALT Linux 10.1", linux, StringComparison.Ordinal);
         Assert.Contains("/var/log/webassistant", linux, StringComparison.Ordinal);

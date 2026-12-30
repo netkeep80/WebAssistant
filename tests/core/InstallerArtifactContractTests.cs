@@ -12,14 +12,14 @@ public sealed class InstallerArtifactContractTests
         Assert.Matches(new Regex("^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$", RegexOptions.CultureInvariant), version);
 
         var defaults = ReadRequired("webassist/build/common/product-metadata.defaults.json");
-        var windows = ReadRequired("webassist/build/windows/package.ps1");
+        var windows = ReadRequired("webassist/build/windows/nsis/Program.cs");
         var linux = ReadRequired("webassist/build/linux/package.sh");
 
         Assert.Contains("\"installerBaseName\": \"WebAssistant\"", defaults, StringComparison.Ordinal);
-        Assert.Contains("$artifactName = \"$installerBaseName-win-x64-$version.exe\"", windows, StringComparison.Ordinal);
+        Assert.Contains("{basename}-win-x64-nsis-{version}.exe", windows, StringComparison.Ordinal);
         Assert.Contains("artifact_name=\"${installer_basename}-linux-x64-${version}.zip\"", linux, StringComparison.Ordinal);
 
-        Assert.DoesNotContain("$artifactName = \"WebAssistant-win-x64-$version.exe\"", windows, StringComparison.Ordinal);
+        Assert.DoesNotContain("WebAssistant-win-x64-nsis-", windows, StringComparison.Ordinal);
         Assert.DoesNotContain("artifact_name=\"WebAssistant-linux-x64-${version}.zip\"", linux, StringComparison.Ordinal);
         Assert.DoesNotContain("WebAssistant-win-x64.exe", windows, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("WebAssistant-linux-x64.zip", linux, StringComparison.OrdinalIgnoreCase);
@@ -28,13 +28,12 @@ public sealed class InstallerArtifactContractTests
     [Fact]
     public void Producers_EmitChecksumAndProvenanceNextToCanonicalArtifact()
     {
-        var windows = ReadRequired("webassist/build/windows/package.ps1");
+        var windows = ReadRequired("webassist/build/windows/nsis/Program.cs");
         var linux = ReadRequired("webassist/build/linux/package.sh");
 
-        Assert.Contains("$artifactPath", windows, StringComparison.Ordinal);
-        Assert.Contains("$artifactPath.sha256", windows, StringComparison.Ordinal);
-        Assert.Contains("$artifactPath.provenance.json", windows, StringComparison.Ordinal);
-        Assert.Contains("write-provenance.ps1", windows, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("artifact + \".sha256\"", windows);
+        Assert.Contains("artifact + \".provenance.json\"", windows);
+        Assert.Contains("Hash(W(artifact)) == sha256", windows);
 
         Assert.Contains("$artifact_path", linux, StringComparison.Ordinal);
         Assert.Contains("${artifact_path}.sha256", linux, StringComparison.Ordinal);
@@ -45,7 +44,7 @@ public sealed class InstallerArtifactContractTests
     [Fact]
     public void ProvenanceWriters_DefineRequiredIdentityFieldsAndClosedModes()
     {
-        var powershell = ReadRequired("webassist/build/common/write-provenance.ps1");
+        var packager = ReadRequired("webassist/build/windows/nsis/Program.cs");
         var shell = ReadRequired("webassist/build/common/write-provenance.sh");
 
         var requiredFields = new[]
@@ -68,21 +67,17 @@ public sealed class InstallerArtifactContractTests
 
         foreach (var field in requiredFields)
         {
-            Assert.Contains(field, powershell, StringComparison.Ordinal);
+            Assert.Contains(field, packager, StringComparison.Ordinal);
             Assert.Contains(field, shell, StringComparison.Ordinal);
         }
 
-        Assert.Contains("source-appsettings", powershell, StringComparison.Ordinal);
-        Assert.Contains("generated-default", powershell, StringComparison.Ordinal);
+        Assert.Contains("source-appsettings", packager, StringComparison.Ordinal);
+        Assert.Contains("generated-default", packager, StringComparison.Ordinal);
         Assert.Contains("source-appsettings", shell, StringComparison.Ordinal);
         Assert.Contains("generated-default", shell, StringComparison.Ordinal);
-        Assert.Contains("ValidateSet(\"defaults\", \"override\")", powershell, StringComparison.Ordinal);
+        Assert.Contains("mode is \"defaults\" or \"override\"", packager, StringComparison.Ordinal);
         Assert.Contains("defaults|override", shell, StringComparison.Ordinal);
 
-        Assert.Contains(
-            "ValidateSet(\"source-appsettings\", \"generated-default\")",
-            powershell,
-            StringComparison.Ordinal);
         Assert.Contains(
             "source-appsettings|generated-default",
             shell,
@@ -112,110 +107,27 @@ public sealed class InstallerArtifactContractTests
     }
 
     [Fact]
-    public void WindowsInstaller_UsesPinnedWix7MachineWideServiceBundle_WithStableTechnicalIds()
+    public void WindowsAcceptancePinsHistoricalOwnersAndRequiresRealUpgradeAndSdkIdentity()
     {
-        var props = ReadRequired("webassist/build/windows/installer/Directory.Build.props");
-        var packageProject = ReadRequired("webassist/build/windows/installer/WebAssistant.Package.wixproj");
-        var packageSource = ReadRequired("webassist/build/windows/installer/Package.wxs");
-        var bundleProject = ReadRequired("webassist/build/windows/installer/WebAssistant.Bundle.wixproj");
-        var bundleSource = ReadRequired("webassist/build/windows/installer/Bundle.wxs");
-
-        Assert.Contains("WixToolset.Sdk/7.0.0", packageProject, StringComparison.Ordinal);
-        Assert.Contains("WixToolset.Sdk/7.0.0", bundleProject, StringComparison.Ordinal);
-        Assert.Contains("<AcceptEula>wix7</AcceptEula>", props, StringComparison.Ordinal);
-        Assert.Contains("<InstallerPlatform>x64</InstallerPlatform>", props, StringComparison.Ordinal);
-        Assert.Contains("WixToolset.BootstrapperApplications.wixext", bundleProject, StringComparison.Ordinal);
-        Assert.Contains("Version=\"7.0.0\"", bundleProject, StringComparison.Ordinal);
-
-        Assert.Contains("ProductDisplayName=$(ProductDisplayName)", packageProject, StringComparison.Ordinal);
-        Assert.Contains("ProductCompanyName=$(ProductCompanyName)", packageProject, StringComparison.Ordinal);
-        Assert.Contains("ProductFileDescription=$(ProductFileDescription)", packageProject, StringComparison.Ordinal);
-        Assert.Contains("ProductDisplayName=$(ProductDisplayName)", bundleProject, StringComparison.Ordinal);
-        Assert.Contains("ProductCompanyName=$(ProductCompanyName)", bundleProject, StringComparison.Ordinal);
-
-        Assert.Contains("Scope=\"perMachine\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("ProgramFiles64Folder", packageSource, StringComparison.Ordinal);
-        Assert.Contains("ServiceInstall", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Name=\"WebAssistant\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("DisplayName=\"$(var.ProductDisplayName)\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Description=\"$(var.ProductFileDescription)\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Manufacturer=\"$(var.ProductCompanyName)\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Start=\"auto\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Type=\"ownProcess\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("ServiceControl", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Stop=\"both\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("Remove=\"uninstall\"", packageSource, StringComparison.Ordinal);
-        Assert.Contains("$(var.PayloadRoot)", packageSource, StringComparison.Ordinal);
-        Assert.Contains("$(var.ProductVersion)", packageSource, StringComparison.Ordinal);
-
-        Assert.Contains("<Bundle", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("Name=\"$(var.ProductDisplayName)\"", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("Manufacturer=\"$(var.ProductCompanyName)\"", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("Version=\"$(var.ProductVersion)\"", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("WixStandardBootstrapperApplication", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("MsiPackage", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("Visible=\"no\"", bundleSource, StringComparison.Ordinal);
-        Assert.Contains("ForcePerMachine=\"yes\"", bundleSource, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WindowsUpgradeAcceptance_PinsImmutableHistoricalInstallerEvidence()
-    {
-        var windowsServiceWorkflow = ReadRequired(".github/workflows/windows-service.yml");
-        var installerAcceptanceWorkflow = ReadRequired(".github/workflows/installer-acceptance.yml");
-        var harness = ReadRequired("tests/windows-service/run-upgrade-acceptance.ps1");
-
-        foreach (var workflow in new[] { windowsServiceWorkflow, installerAcceptanceWorkflow })
+        var acceptance = ReadRequired(".github/workflows/installer-acceptance.yml");
+        var build = ReadRequired(".github/workflows/build-installers.yml");
+        const string baseline = "a0bd565e6c5c14fcbd6d6b6a349c197c83c766dc";
+        foreach (var workflow in new[] { build, acceptance })
         {
-            Assert.Contains("releases/download/v0.3.21/WebAssistant-win-x64-0.3.21.exe", workflow, StringComparison.Ordinal);
-            Assert.Contains("releases/download/v0.3.21/WebAssistant-win-x64-0.3.21.exe.sha256", workflow, StringComparison.Ordinal);
-            Assert.Contains("releases/download/v0.3.21/WebAssistant-win-x64-0.3.21.exe.provenance.json", workflow, StringComparison.Ordinal);
-            Assert.DoesNotContain("10155509111", workflow, StringComparison.Ordinal);
-            Assert.DoesNotContain("34485513571", workflow, StringComparison.Ordinal);
+            Assert.Contains(baseline, workflow);
+            Assert.Contains("nsis-baseline-${{ inputs.source_ref }}", workflow);
         }
-
-        Assert.Contains("WebAssistant-win-x64-0.3.21.exe", harness, StringComparison.Ordinal);
-        Assert.Contains("77a5c66c431c746d2be2f283640c7951730911eb", harness, StringComparison.Ordinal);
-        Assert.Contains("68fe8a0145721c13f14dad4a4d3fea333c9ccb240b036d8869aa2152af7b7271", harness, StringComparison.Ordinal);
-        Assert.Contains("/v1/scanners", harness, StringComparison.Ordinal);
-        Assert.Contains("NAPS2.Worker.exe", harness, StringComparison.Ordinal);
-
-        Assert.Contains("FilesInUse", harness, StringComparison.Ordinal);
-        Assert.Contains("MsiRMFilesInUse", harness, StringComparison.Ordinal);
-        Assert.Contains("Assert-UpgradePreflightBeforeMsi", harness, StringComparison.Ordinal);
-        Assert.Contains("Applied execute package: UpgradePreflight", harness, StringComparison.Ordinal);
-        Assert.Contains("Applying execute package: WebAssistantMsi", harness, StringComparison.Ordinal);
-        Assert.Contains("preflight-pass", harness, StringComparison.Ordinal);
-        Assert.Contains("/repair", harness, StringComparison.Ordinal);
-        Assert.Contains("downgrade", harness, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Stop-Service", harness, StringComparison.Ordinal);
-        Assert.Contains("WaitForStatus", harness, StringComparison.Ordinal);
-        Assert.Contains("ProgramData", harness, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("upgrade-preserve-log.sentinel", harness, StringComparison.Ordinal);
-        Assert.Contains("upgrade-preserve-data.sentinel", harness, StringComparison.Ordinal);
-        Assert.Contains("Candidate NAPS2.Worker after Stop-Service", harness, StringComparison.Ordinal);
-        Assert.Contains("Candidate NAPS2.Worker after uninstall", harness, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("dotnet publish", harness, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("package.bat", harness, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("package.ps1", harness, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void WindowsInstallerAcceptance_RequiresNaps2SdkByteIdentityAcrossLifecycle()
-    {
-        var cleanInstall = ReadRequired("tests/windows-service/run-installer-acceptance.ps1");
-        var upgrade = ReadRequired("tests/windows-service/run-upgrade-acceptance.ps1");
+        Assert.Contains("RequireLiveWorker = $true", acceptance);
+        Assert.Contains("scenario: [lifecycle, legacy]", acceptance);
+        var harness = ReadRequired("tests/windows-service/run-installer-acceptance.ps1");
+        foreach (var witness in new[] { "WebAssistant-win-x64-0.3.21.exe",
+            "68fe8a0145721c13f14dad4a4d3fea333c9ccb240b036d8869aa2152af7b7271",
+            "nsis-manual-removal-required", "NSIS_DOWNGRADE_NATIVE=PASS",
+            "NSIS_UPGRADE_NATIVE=PASS", "Assert-InstalledNaps2SdkMatchesCandidate", "Assert-PreservedState" })
+            Assert.Contains(witness, harness);
         var helper = ReadRequired("tests/windows-service/naps2-runtime-integrity.ps1");
-
-        Assert.Contains("WebAssistant.NAPS2.Sdk", helper, StringComparison.Ordinal);
-        Assert.Contains("lib/net10.0/NAPS2.Sdk.dll", helper, StringComparison.Ordinal);
-        Assert.Contains("Get-FileHash", helper, StringComparison.Ordinal);
-        Assert.Contains("Assert-InstalledNaps2SdkMatchesCandidate", cleanInstall, StringComparison.Ordinal);
-        Assert.Contains("Stage 'clean install'", cleanInstall, StringComparison.Ordinal);
-        Assert.Contains("Assert-InstalledNaps2SdkMatchesCandidate", upgrade, StringComparison.Ordinal);
-        Assert.Contains("Stage 'historical in-place upgrade'", upgrade, StringComparison.Ordinal);
-        Assert.Contains("Stage 'same-version repair'", upgrade, StringComparison.Ordinal);
+        Assert.Contains("lib/net10.0/NAPS2.Sdk.dll", helper);
+        Assert.Contains("Get-FileHash", helper);
     }
 
     [Fact]
@@ -223,11 +135,7 @@ public sealed class InstallerArtifactContractTests
     {
         AssertImmutableConsumer(
             "tests/windows-service/run-installer-acceptance.ps1",
-            new[] { "dotnet publish", "package.bat", "package.ps1", "Set-Content", "Add-Content", "Out-File" });
-
-        AssertImmutableConsumer(
-            "tests/windows-service/run-upgrade-acceptance.ps1",
-            new[] { "dotnet publish", "package.bat", "package.ps1" });
+            new[] { "dotnet publish", "Start-Process package.", "Set-Content", "Add-Content" });
 
         AssertImmutableConsumer(
             "tests/linux-systemd/run-installer-acceptance.sh",

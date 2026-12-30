@@ -34,7 +34,7 @@ public sealed class ReleaseInfrastructureTests
         Assert.Contains("github-token: ${{ github.token }}", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("push:", workflow, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet publish", workflow, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("build/windows/package.bat", workflow, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("build/windows/nsis/package.sh", workflow, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("build/linux/package.sh", workflow, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -155,6 +155,18 @@ public sealed class ReleaseInfrastructureTests
         using var json = JsonDocument.Parse(result.Output);
         Assert.Equal(Version, json.RootElement.GetProperty("version").GetString());
         Assert.Equal(SourceSha, json.RootElement.GetProperty("sourceSha").GetString());
+    }
+
+    [Theory]
+    [InlineData("0.3.126", true, true)]
+    [InlineData("0.3.126", false, false)]
+    [InlineData("0.3.127", true, false)]
+    [InlineData("0.3.127", false, true)]
+    public void WindowsAssetIdentityIsBoundToTheTransitionVersion(string version, bool legacy, bool accepted)
+    {
+        using var fixture = InstallerFixture.Create(version, legacy);
+        var result = RunReleaseScript("verify-installer-assets.sh", [fixture.Root, version, SourceSha], new Dictionary<string, string>(), null);
+        Assert.Equal(accepted, result.ExitCode == 0);
     }
 
     [Fact]
@@ -450,24 +462,26 @@ esac
         public string LinuxSha => Sha256(LinuxArtifact);
         public IReadOnlyList<string> SixAssetPaths => [WindowsArtifact, WindowsArtifact + ".sha256", WindowsArtifact + ".provenance.json", LinuxArtifact, LinuxArtifact + ".sha256", LinuxArtifact + ".provenance.json"];
 
-        public static InstallerFixture Create()
+        public static InstallerFixture Create(string? version = null, bool legacy = false)
         {
+            version ??= Version;
+            var suffix = legacy ? "" : "nsis-";
             var root = Directory.CreateTempSubdirectory("webassistant-release-assets-").FullName;
-            var windows = Path.Combine(root, $"WebAssistant-win-x64-{Version}.exe");
-            var linux = Path.Combine(root, $"WebAssistant-linux-x64-{Version}.zip");
+            var windows = Path.Combine(root, $"WebAssistant-win-x64-{suffix}{version}.exe");
+            var linux = Path.Combine(root, $"WebAssistant-linux-x64-{version}.zip");
             File.WriteAllText(windows, "windows installer bytes\n");
             File.WriteAllText(linux, "linux installer bytes\n");
-            WriteSidecars(windows, "win-x64");
-            WriteSidecars(linux, "linux-x64");
+            WriteSidecars(windows, "win-x64", version, legacy);
+            WriteSidecars(linux, "linux-x64", version, legacy);
             return new InstallerFixture(root, windows, linux);
         }
 
-        private static void WriteSidecars(string artifact, string rid)
+        private static void WriteSidecars(string artifact, string rid, string version, bool legacy)
         {
             var name = Path.GetFileName(artifact);
             var digest = Sha256(artifact);
             File.WriteAllText(artifact + ".sha256", $"{digest}  {name}\n");
-            WriteJson(artifact + ".provenance.json", new { artifact = name, version = Version, sourceSha = SourceSha, rid, sha256 = digest, size = new FileInfo(artifact).Length, sdkVersion = "10.0.401", configMode = "generated-default", packageEntrypoint = rid == "win-x64" ? "build/windows/package.bat" : "build/linux/package.sh" });
+            WriteJson(artifact + ".provenance.json", new { artifact = name, version, sourceSha = SourceSha, rid, sha256 = digest, size = new FileInfo(artifact).Length, sdkVersion = "10.0.401", configMode = "generated-default", packageEntrypoint = rid == "win-x64" ? (legacy ? "build/windows/package.bat" : "build/windows/nsis/package.sh") : "build/linux/package.sh" });
         }
 
         public void Dispose() => Directory.Delete(Root, recursive: true);

@@ -21,6 +21,7 @@ command -v gh >/dev/null 2>&1 || fail "gh CLI is required"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required"
 command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required"
 
+source "${script_dir}/windows-layout.sh"
 tag="v${version}"
 releases_json="$(gh api "repos/${repo}/releases?per_page=100")" || fail "cannot list releases"
 
@@ -132,14 +133,14 @@ if not all(checks):
 PY
 
 if [[ "$verification_mode" == "--require-resumable" ]]; then
-  resumable_contract="$(python3 - "$version" "$assets_json" <<'PY'
+  resumable_contract="$(python3 - "$version" "$windows_name" "$assets_json" <<'PY'
 import json,re,sys
-version,assets_json=sys.argv[1:]
+version,windows_name,assets_json=sys.argv[1:]
 assets=json.loads(assets_json)
 expected=[
- f"WebAssistant-win-x64-{version}.exe",
- f"WebAssistant-win-x64-{version}.exe.sha256",
- f"WebAssistant-win-x64-{version}.exe.provenance.json",
+ windows_name,
+ f"{windows_name}.sha256",
+ f"{windows_name}.provenance.json",
  f"WebAssistant-linux-x64-{version}.zip",
  f"WebAssistant-linux-x64-{version}.zip.sha256",
  f"WebAssistant-linux-x64-{version}.zip.provenance.json",
@@ -203,14 +204,14 @@ PY
   exit 0
 fi
 
-asset_contract="$(python3 - "$version" "$state" "$assets_json" <<'PY'
+asset_contract="$(python3 - "$version" "$windows_name" "$state" "$assets_json" <<'PY'
 import json,re,sys
-version,state,assets_json=sys.argv[1:]
+version,windows_name,state,assets_json=sys.argv[1:]
 assets=json.loads(assets_json)
 expected=[
- f"WebAssistant-win-x64-{version}.exe",
- f"WebAssistant-win-x64-{version}.exe.sha256",
- f"WebAssistant-win-x64-{version}.exe.provenance.json",
+ windows_name,
+ f"{windows_name}.sha256",
+ f"{windows_name}.provenance.json",
  f"WebAssistant-linux-x64-{version}.zip",
  f"WebAssistant-linux-x64-{version}.zip.sha256",
  f"WebAssistant-linux-x64-{version}.zip.provenance.json",

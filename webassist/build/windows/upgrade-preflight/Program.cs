@@ -27,10 +27,12 @@ internal static class Program
                 var message = $"nsis-upgrade-fail type={exception.GetType().Name} message={Sanitize(exception.Message)}";
                 Console.Error.WriteLine(message);
                 TryWriteDiagnostic(message);
-                TryWriteNsisReason(exception);
+                TryWriteNsisReason(NsisReason(exception));
                 return 1;
             }
         }
+
+        if (args is not ["--stop-nsis"]) return 1;
 
         var policy = new UpgradePreflightPolicy(
             ServiceStopTimeout: TimeSpan.FromSeconds(15),
@@ -45,27 +47,8 @@ internal static class Program
             TryWriteDiagnostic(startMessage);
 
             using var environment = new RetainedServiceProcessUpgradeEnvironment();
-            var serviceBeforeStop = environment.TryGetWebAssistantService();
             var orchestrator = new UpgradePreflightOrchestrator(environment, policy);
             await orchestrator.RunAsync(CancellationToken.None);
-
-            // The NSIS uninstaller preserves its already-persistent state.
-            // Legacy configuration migration belongs to the unchanged WiX path.
-            if (serviceBeforeStop is not null && args is not ["--stop-nsis"])
-            {
-                var legacyApplicationRoot = Path.GetDirectoryName(
-                    serviceBeforeStop.ExecutablePath);
-                if (!string.IsNullOrWhiteSpace(legacyApplicationRoot))
-                {
-                    WindowsConfigurationMigration.Migrate(
-                        legacyApplicationRoot,
-                        Environment.GetFolderPath(
-                            Environment.SpecialFolder.CommonApplicationData));
-                    const string migrationMessage = "config-migration outcome=complete";
-                    Console.WriteLine(migrationMessage);
-                    TryWriteDiagnostic(migrationMessage);
-                }
-            }
 
             const string passMessage = "preflight-pass";
             Console.WriteLine(passMessage);
@@ -91,13 +74,13 @@ internal static class Program
         _ => Sanitize(exception.Message)
     };
 
-    private static void TryWriteNsisReason(Exception exception)
+    internal static void TryWriteNsisReason(string reason)
     {
         try
         {
             using var output = new StreamWriter(new FileStream(Path.Combine(AppContext.BaseDirectory, "reason.txt"),
                 FileMode.CreateNew, FileAccess.Write), System.Text.Encoding.Unicode);
-            output.Write(NsisReason(exception));
+            output.Write(reason);
         }
         catch { /* diagnostic fallback is the existing TEMP log */ }
     }

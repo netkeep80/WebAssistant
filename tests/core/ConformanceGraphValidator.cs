@@ -6,6 +6,8 @@ internal static class ConformanceGraphValidator
 {
     private const string StableCiPath = ".github/workflows/ci.yml";
     private const string CoreWorkflowPath = ".github/workflows/core.yml";
+    private const string InstallerWorkflowPath = ".github/workflows/installer-acceptance.yml";
+    private const string WindowsInstallerScript = "tests/windows-service/run-installer-acceptance.ps1";
     private const string WindowsServiceWorkflowPath = ".github/workflows/windows-service.yml";
     private const string LinuxSystemdWorkflowPath = ".github/workflows/linux-systemd.yml";
 
@@ -370,13 +372,15 @@ internal static class ConformanceGraphValidator
                 break;
 
             case EvidenceKind.WindowsServiceScript:
-                RequireWorkflowBinding(
-                    vectorId,
-                    path,
-                    WindowsServiceWorkflowPath,
-                    path,
-                    readText,
-                    errors);
+                RequireWorkflowBinding(vectorId, path, WindowsServiceWorkflowPath,
+                    $"uses: ./{InstallerWorkflowPath}", readText, errors);
+                RequireWorkflowBinding(vectorId, path, InstallerWorkflowPath, WindowsInstallerScript, readText, errors);
+                if (path != WindowsInstallerScript &&
+                    readText(WindowsInstallerScript)?.Contains(
+                        $"Join-Path $PSScriptRoot '{Path.GetFileName(path)}'", StringComparison.Ordinal) != true)
+                {
+                    errors.Add($"Vector {vectorId}: {WindowsInstallerScript} не вызывает {path}.");
+                }
                 break;
 
             case EvidenceKind.LinuxSystemdScript:

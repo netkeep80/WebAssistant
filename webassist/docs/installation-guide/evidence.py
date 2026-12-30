@@ -133,7 +133,8 @@ def validate(args) -> tuple[dict, dict[str, Path]]:
     artifacts = require_object(manifest["artifacts"], "artifacts")
     require_exact_keys(artifacts, ARTIFACT_KEYS, ARTIFACT_KEYS, "artifacts")
     canonical_names = {
-        "windows": f"WebAssistant-win-x64-{version}.exe",
+        "windows": (f"WebAssistant-win-x64-nsis-{version}.exe" if tuple(map(int, version.split("."))) >= (0, 3, 127)
+                    else f"WebAssistant-win-x64-{version}.exe"),
         "linux": f"WebAssistant-linux-x64-{version}.zip",
     }
     for platform, canonical_name in canonical_names.items():

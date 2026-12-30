@@ -5,7 +5,7 @@ using System.Text;
 
 namespace WebAssistant.UpgradePreflight;
 
-// Only used by the NSIS candidate after ordinary uninstall. No MSI removal.
+// Preserve residual files after ordinary uninstall. Never remove MSI registrations.
 internal static class NsisResidualInstall
 {
     // WiX v7 UpgradeCode namespace + UTF-16LE names: netkeep80.WebAssistant
@@ -22,6 +22,14 @@ internal static class NsisResidualInstall
             _ => Array.Empty<string>()
         };
         return codes.Any(code => Guid.TryParse(code, out var guid) && guid == Guid.Parse(BundleUpgradeCode));
+    }
+
+    // A display name is a hint, never a proof of product identity.
+    internal static string? RemovalName(IEnumerable<string> names)
+    {
+        var visible = names.Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        return visible is [var name] && name.Length <= 200 && !string.IsNullOrWhiteSpace(name) &&
+            !name.Any(char.IsControl) ? name.Trim() : null;
     }
 
     internal static bool IsInstallRoot(string? path, string root) =>
@@ -83,7 +91,7 @@ internal static class NsisResidualInstall
         foreach (var legacy in Directory.EnumerateFiles(root, "appsettings*.json"))
         {
             var name = Path.GetFileName(legacy);
-            if (name.Equals(WindowsConfigurationMigration.ExampleFileName, StringComparison.OrdinalIgnoreCase))
+            if (name.Equals("appsettings.example.json", StringComparison.OrdinalIgnoreCase))
                 continue;
             var active = GetAttributes(Path.Combine(stateConfigDirectory, name));
             if (active is null || (active.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)

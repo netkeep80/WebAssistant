@@ -239,7 +239,7 @@ if (-not (Test-Path -LiteralPath $dataDirectory -PathType Container)) {
 # Materialize the lazy Windows scanner subsystem. On a clean candidate installation
 # the worker may already have completed by the time discovery returns, so this harness
 # proves the universal post-stop condition. The mandatory live-worker case is exercised
-# by run-upgrade-acceptance.ps1 on the same candidate bytes.
+# by run-installer-acceptance.ps1 on the same candidate bytes.
 Assert-ScannersEndpoint -ExpectedPort $Port
 $serviceInfo = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
 $serviceProcessId = [int]$serviceInfo.ProcessId

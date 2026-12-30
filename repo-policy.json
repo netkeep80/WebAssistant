@@ -349,8 +349,8 @@
     },
     {
       "if_changed": [
-        "webassist/build/windows/installer/Package.wxs",
-        "webassist/build/windows/installer/Bundle.wxs"
+        "webassist/build/windows/nsis/installer.nsi",
+        "webassist/build/windows/nsis/Program.cs"
       ],
       "must_change_any": [
         "webassist/docs/windows-service.md"
@@ -358,8 +358,8 @@
     },
     {
       "if_changed": [
-        "webassist/build/windows/installer/Package.wxs",
-        "webassist/build/windows/installer/Bundle.wxs"
+        "webassist/build/windows/nsis/installer.nsi",
+        "webassist/build/windows/nsis/Program.cs"
       ],
       "must_change_any": [
         "webassist/docs/installation-guide.md"
@@ -389,7 +389,8 @@
       "if_changed": [
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs"
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs"
       ],
       "must_change_any": [
         "webassist/docs/configuration.md"
@@ -399,7 +400,8 @@
       "if_changed": [
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs"
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs"
       ],
       "must_change_any": [
         "webassist/docs/appsettings.schema.json"
@@ -409,7 +411,8 @@
       "if_changed": [
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs"
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs"
       ],
       "must_change_any": [
         "webassist/README.md"
@@ -419,7 +422,8 @@
       "if_changed": [
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs"
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs"
       ],
       "must_change_any": [
         "contracts/webassistant-contract-v0.3.json"
@@ -429,7 +433,8 @@
       "if_changed": [
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs"
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs"
       ],
       "must_change_any": [
         "contracts/webassistant-conformance-v0.3.json"
@@ -442,7 +447,8 @@
         "webassist/build/common/default-appsettings.json",
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs"
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs"
       ],
       "must_change_any": [
         "webassist/build/common/appsettings.example.json"

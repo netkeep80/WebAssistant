@@ -39,7 +39,7 @@ internal static class Program
         Require(Regex.IsMatch(version, @"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$") &&
             version.Split('.').All(part => ushort.TryParse(part, out _)), "Некорректный VERSION или PE version overflow.");
 
-        output ??= P("artifacts/windows-nsis-candidate");
+        output ??= P("artifacts/windows-x64");
         Directory.CreateDirectory(output);
         var work = Path.Combine(output, ".nsis-stage." + Guid.NewGuid().ToString("N"));
         string W(string relative) => Path.Combine(work, relative);
@@ -123,7 +123,7 @@ internal static class Program
             void Write(string file, params string[] lines) => File.WriteAllText(W(file), string.Join("\n", lines) + "\n", Utf8);
             Write("metadata.nsh", $"!define WA_VERSION \"{version}\"", $"!define WA_ARTIFACT \"{artifact}\"",
                 $"!define WA_INVENTORY_SHA \"{Hash(W("app/.nsis-managed-files"))}\"",
-                $"Name \"{Literal(name, true)}\"", $"Caption \"{Literal(name, true)} — кандидат NSIS\"");
+                $"Name \"{Literal(name, true)}\"", $"Caption \"{Literal(name, true)}\"");
             Write("metadata-version.nsh", VersionKey("ProductName", name), VersionKey("FileDescription", description),
                 VersionKey("CompanyName", company), VersionKey("LegalCopyright", copyright));
             Write("metadata-runtime.nsh", Register("R1", WindowsArg(name)), Register("R2", WindowsArg(description)),
@@ -184,7 +184,22 @@ internal static class Program
         var removals = new List<string>();
         void Visit(string directory)
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(directory).Order(StringComparer.Ordinal))
+            // Validate against the same enumeration that generates Delete and RMDir.
+            // Never descend into an unexpected directory, even on a retry.
+            var entries = Directory.EnumerateFileSystemEntries(directory).Order(StringComparer.Ordinal).ToArray();
+            var id = checks.Count;
+            var target = directory == app ? "$INSTDIR" :
+                "$INSTDIR\\" + Path.GetRelativePath(app, directory).Replace('/', '\\');
+            checks.Add($"  !insertmacro BeginInventory \"{target}\" {id}");
+            if (directory == app)
+            {
+                checks.Add($"  StrCmp $1 \"uninstall.exe\" known_{id}");
+                checks.Add($"  StrCmp $1 \".nsis-managed-files\" known_{id}");
+            }
+            foreach (var entry in entries)
+                checks.Add($"  StrCmp $1 \"{Path.GetFileName(entry)}\" known_{id}");
+            checks.Add($"  !insertmacro EndInventory \"{target}\" {id}");
+            foreach (var entry in entries)
             {
                 var relative = Path.GetRelativePath(app, entry).Replace(Path.DirectorySeparatorChar, '/');
                 var attr = File.GetAttributes(entry);
@@ -206,6 +221,7 @@ internal static class Program
                 else
                 {
                     manifest.Add($"{Hash(entry)} {relative}");
+                    checks.Add($"  !insertmacro CheckFile \"$INSTDIR\\{win}\"");
                     files.Add($"  ClearErrors\n  Delete \"$INSTDIR\\{win}\"\n  IfErrors failed");
                 }
             }

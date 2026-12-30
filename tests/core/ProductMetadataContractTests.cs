@@ -49,7 +49,7 @@ public sealed class ProductMetadataContractTests
     [Fact]
     public void CanonicalProducers_UseOneResolver_AndEffectiveInstallerBasename()
     {
-        var windows = ReadRequired("webassist/build/windows/package.ps1");
+        var windows = ReadRequired("webassist/build/windows/nsis/Program.cs");
         var linux = ReadRequired("webassist/build/linux/package.sh");
 
         foreach (var producer in new[] { windows, linux })
@@ -60,17 +60,16 @@ public sealed class ProductMetadataContractTests
             Assert.Contains("effectiveMetadataSha256", producer, StringComparison.Ordinal);
         }
 
-        Assert.DoesNotContain("$artifactName = \"WebAssistant-win-x64-$version.exe\"", windows, StringComparison.Ordinal);
+        Assert.DoesNotContain("WebAssistant-win-x64-nsis-", windows, StringComparison.Ordinal);
         Assert.DoesNotContain("artifact_name=\"WebAssistant-linux-x64-${version}.zip\"", linux, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void EffectiveMetadata_FlowsToBinaryWixLinuxAndProvenance_WhileTechnicalIdsStayStable()
+    public void EffectiveMetadata_FlowsToBinaryNsisLinuxAndProvenance_WhileTechnicalIdsStayStable()
     {
         var project = ReadRequired("webassist/src/WebAssistant/WebAssistant.csproj");
-        var package = ReadRequired("webassist/build/windows/installer/Package.wxs");
-        var bundle = ReadRequired("webassist/build/windows/installer/Bundle.wxs");
-        var windowsProvenance = ReadRequired("webassist/build/common/write-provenance.ps1");
+        var package = ReadRequired("webassist/build/windows/nsis/installer.nsi");
+        var windowsProvenance = ReadRequired("webassist/build/windows/nsis/Program.cs");
         var linuxProvenance = ReadRequired("webassist/build/common/write-provenance.sh");
         var linuxProducer = ReadRequired("webassist/build/linux/package.sh");
 
@@ -79,10 +78,10 @@ public sealed class ProductMetadataContractTests
         Assert.Contains("ProductCompanyName", project, StringComparison.Ordinal);
         Assert.Contains("ProductCopyright", project, StringComparison.Ordinal);
 
-        Assert.Contains("$(var.ProductDisplayName)", package, StringComparison.Ordinal);
-        Assert.Contains("$(var.ProductCompanyName)", package, StringComparison.Ordinal);
-        Assert.Contains("Name=\"WebAssistant\"", package, StringComparison.Ordinal);
-        Assert.Contains("$(var.ProductDisplayName)", bundle, StringComparison.Ordinal);
+        Assert.Contains("create WebAssistant binPath=", package);
+        Assert.Contains("DisplayName= $R1", package);
+        Assert.Contains("VersionKey(\"ProductName\", name)", windowsProvenance);
+        Assert.Contains("VersionKey(\"CompanyName\", company)", windowsProvenance);
 
         Assert.Contains("Description=", linuxProducer, StringComparison.Ordinal);
         foreach (var provenance in new[] { windowsProvenance, linuxProvenance })

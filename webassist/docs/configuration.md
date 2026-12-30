@@ -23,7 +23,7 @@
 1. если `src/WebAssistant/appsettings.json` существует, используются его точные байты;
 2. иначе используется `build/common/default-appsettings.json`.
 
-На Windows seed является **только build/installer input** и после новой установки не остаётся как `appsettings.json` в Program Files. MSI устанавливает его непосредственно в `%ProgramData%\WebAssistant\config\appsettings.json` с persistent/no-overwrite semantics. При upgrade существующей установки до 0.3.68 включительно Burn `UpgradePreflight` сначала запоминает legacy install root, штатно останавливает WebAssistant/worker, затем **до запуска MSI** копирует старые `appsettings*.json` из Program Files в ProgramData byte-for-byte. Если persistent файл уже существует, он не перезаписывается; при первом transition-конфликте persistent-файл остаётся authority, а отличающиеся legacy bytes сохраняются отдельным `legacy-*.json` backup. Одноразовый lifecycle marker не позволяет последующим repair/upgrade повторно принять package seed за legacy user config. Install, upgrade, repair и reinstall существующий persistent config не изменяют.
+В Windows установщик NSIS создаёт `%ProgramData%\WebAssistant\config\appsettings.json` из начального файла только при его отсутствии. В Program Files рабочий файл не устанавливается. Перед удалением старого MSI сделайте [резервную копию](installation-guide.md#2-установка).
 
 При обновлении подтверждённой NSIS-установки также сохраняются рабочие и дополнительные файлы настроек. Справочный образец обновляется при успехе; при отказе установщик пытается восстановить прежние байты или исходное отсутствие образца. Вновь созданный рабочий файл при восстановлении не удаляется. См. [восстановление после отказа NSIS](windows-service.md#восстановление-после-отказа).
 

@@ -20,14 +20,15 @@
     "webassist/build/common/product-metadata.defaults.json",
     "webassist/build/common/ProductMetadataResolver/ProductMetadataResolver.csproj",
     "webassist/build/common/ProductMetadataResolver/Program.cs",
-    "webassist/build/common/write-provenance.ps1",
+    "webassist/build/windows/nsis/Program.cs",
     "webassist/build/common/write-provenance.sh",
     "webassist/build/linux/package.sh",
     "webassist/build/windows/package.bat",
-    "webassist/build/windows/package.ps1",
-    "webassist/build/windows/installer/Package.wxs",
-    "webassist/build/windows/installer/Bundle.wxs",
-    "webassist/build/windows/installer/localization/ru-RU.wxl",
+    "webassist/build/windows/nsis/NsisPackager.csproj",
+    "webassist/build/windows/nsis/package.bat",
+    "webassist/build/windows/nsis/package.sh",
+    "webassist/build/windows/nsis/installer.nsi",
+    "webassist/build/windows/upgrade-preflight/NsisUpgradeDecision.cs",
     "webassist/build/windows/installer/branding/webassistant-icon.svg",
     "webassist/build/windows/installer/branding/WebAssistant.IconGenerator/WebAssistant.IconGenerator.csproj",
     "webassist/build/windows/installer/branding/WebAssistant.IconGenerator/IconGenerator.cs",
@@ -128,6 +129,7 @@
     "ci/release/resolve-accepted-main.sh",
     "ci/release/inspect-release-state.sh",
     "ci/release/verify-installer-assets.sh",
+    "ci/release/windows-layout.sh",
     "ci/release/stage-draft-release.sh",
     "ci/release/finalize-release.sh",
     "tests/core/FileSystemIssue250ContractTests.cs",
@@ -146,12 +148,11 @@
     "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
     "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
     "tests/core/WindowsConfigurationLifecycleTests.cs",
-    "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs",
-    "tests/core/WindowsConfigurationMigrationTests.cs",
+    "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+    "tests/core/NsisUpgradeTests.cs",
     "tests/core/AppSettingsBootstrapTests.cs",
     "webassist/install/windows/uninstall.ps1",
     "webassist/build/windows/upgrade-preflight/Program.cs",
-    "tests/windows-service/run-upgrade-acceptance.ps1",
     "webassist/build/distribution/remote-publish.sh",
     "webassist/build/distribution/publish-ssh.sh",
     "webassist/docs/gitlab-distribution.md",
@@ -159,7 +160,11 @@
     "webassist/build/distribution/publish-config-version.sh",
     "webassist/install/linux/runtime-dependencies.sh",
     "tests/core/LinuxRuntimeDependencyTests.cs",
-    "webassist/install/linux/configuration-lifecycle.sh"
+    "webassist/install/linux/configuration-lifecycle.sh",
+    "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs",
+    "tests/core/NsisResidualInstallTests.cs",
+    "tests/distribution/nsis-candidate.test.sh",
+    "tests/windows-service/naps2-runtime-integrity.ps1"
   ],
   "vectors": [
     {
@@ -710,7 +715,7 @@
     {
       "id": "WA-C-DIST-PRODUCERS-001",
       "kind": "positive",
-      "assertion": "Distribution candidate требует, чтобы пять execution scenarios сходились к двум canonical repository-owned producer entrypoints и двум versioned installer artifacts без CI-specific product packaging implementation.",
+      "assertion": "Проверить сборку ровно двух форматов. Ручной запуск и CI используют общие упаковщики продукта. Для Windows оба сценария запуска вызывают один NsisPackager, который выдаёт один EXE с -win-x64-nsis- в имени.",
       "requirements": [
         "WA-DIST-001"
       ],
@@ -720,6 +725,10 @@
         "tests/core/CiWorkflowContractTests.cs",
         "webassist/build/linux/package.sh",
         "webassist/build/windows/package.bat",
+        "webassist/build/windows/nsis/NsisPackager.csproj",
+        "webassist/build/windows/nsis/package.bat",
+        "webassist/build/windows/nsis/package.sh",
+        "webassist/build/windows/nsis/Program.cs",
         ".github/workflows/linux-systemd.yml",
         ".github/workflows/windows-service.yml",
         ".github/workflows/build-installers.yml",
@@ -758,12 +767,11 @@
         "webassist/build/common/product-metadata.defaults.json",
         "webassist/build/common/ProductMetadataResolver/ProductMetadataResolver.csproj",
         "webassist/build/common/ProductMetadataResolver/Program.cs",
-        "webassist/build/windows/package.ps1",
+        "webassist/build/windows/nsis/Program.cs",
         "webassist/build/linux/package.sh",
         "webassist/src/WebAssistant/WebAssistant.csproj",
-        "webassist/build/windows/installer/Package.wxs",
-        "webassist/build/windows/installer/Bundle.wxs",
-        "webassist/build/common/write-provenance.ps1",
+        "webassist/build/windows/nsis/installer.nsi",
+        "webassist/build/windows/upgrade-preflight/NsisUpgradeDecision.cs",
         "webassist/build/common/write-provenance.sh",
         "tests/core/ProductMetadataContractTests.cs",
         "tests/core/InstallerArtifactContractTests.cs"
@@ -772,7 +780,7 @@
     {
       "id": "WA-C-PACKAGE-CONFIG-001",
       "kind": "negative",
-      "assertion": "Distribution candidate фиксирует package-time seed selection: source appsettings exact bytes при наличии либо safe default при отсутствии. На Windows seed является MSI input, active config устанавливается только в persistent ProgramData и existing config не перезаписывается; Program Files appsettings.json отсутствует, а installer-owned appsettings.example.json обновляется независимо. На Linux active config существует только в /etc/webassist для установленной службы; существующий config сохраняется, пример обновляется независимо.",
+      "assertion": "Оба пакета содержат точные байты исходного файла настроек при его наличии или безопасный образец по умолчанию. NSIS создаёт рабочий файл в ProgramData, установщик Linux в /etc/webassist. Существующие настройки сохраняются, appsettings.example.json обновляется отдельно.",
       "requirements": [
         "WA-DIST-003",
         "WA-CONFIG-002",
@@ -782,14 +790,14 @@
         "tests/core/DistributionContractCandidateTests.cs",
         "tests/core/ConfigurationOwnershipTests.cs",
         "webassist/build/common/default-appsettings.json",
-        "webassist/build/windows/package.ps1",
+        "webassist/build/windows/nsis/Program.cs",
         "webassist/build/linux/package.sh",
         "tests/windows-service/run-installer-acceptance.ps1",
         "tests/linux-systemd/run-installer-acceptance.sh",
         "webassist/build/common/appsettings.example.json",
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
         "tests/core/WindowsConfigurationLifecycleTests.cs",
-        "webassist/build/windows/installer/Package.wxs",
+        "webassist/build/windows/nsis/installer.nsi",
         "webassist/install/linux/configuration-lifecycle.sh",
         "tests/linux-systemd/run-systemd-acceptance.sh"
       ]
@@ -797,7 +805,7 @@
     {
       "id": "WA-C-WINDOWS-CONFIG-LIFECYCLE-001",
       "kind": "positive",
-      "assertion": "Windows configuration lifecycle доказывает отсутствие installed appsettings.json в Program Files, persistent active config в ProgramData, pre-MSI byte-preserving migration legacy appsettings*.json после bounded service/worker shutdown, no-overwrite existing authority, one-time conflict backup/migration marker, исключение appsettings.example.json из runtime providers, installer refresh полного example при clean install/upgrade/repair/reinstall и сохранение active config через ordinary uninstall -> reinstall.",
+      "assertion": "Проверить первоначальную установку, обновление, восстановление, отказ, обычное удаление и повторную установку. Сверить байты рабочих настроек в ProgramData, журналов и данных. В Program Files нет рабочего appsettings.json. Образец обновляется независимо и исключён из источников настроек. Установка поверх MSI/Burn блокируется без изменения службы и старых настроек.",
       "requirements": [
         "WA-CONFIG-001",
         "WA-CONFIG-002",
@@ -811,18 +819,17 @@
         "webassist/src/WebAssistant/Runtime/WindowsConfigurationLifecycle.cs",
         "webassist/src/WebAssistant/Runtime/AppSettingsBootstrap.cs",
         "webassist/build/common/appsettings.example.json",
-        "webassist/build/windows/package.ps1",
-        "webassist/build/windows/installer/Package.wxs",
+        "webassist/build/windows/nsis/Program.cs",
+        "webassist/build/windows/nsis/installer.nsi",
         "webassist/install/windows/install.ps1",
         "webassist/install/windows/uninstall.ps1",
         "webassist/docs/configuration.md",
         "webassist/docs/windows-service.md",
-        "webassist/build/windows/upgrade-preflight/WindowsConfigurationMigration.cs",
-        "tests/core/WindowsConfigurationMigrationTests.cs",
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "tests/core/NsisUpgradeTests.cs",
         "webassist/build/windows/upgrade-preflight/Program.cs",
         "tests/windows-service/run-service-acceptance.ps1",
-        "tests/windows-service/run-installer-acceptance.ps1",
-        "tests/windows-service/run-upgrade-acceptance.ps1"
+        "tests/windows-service/run-installer-acceptance.ps1"
       ]
     },
     {
@@ -856,7 +863,7 @@
       ],
       "evidence": [
         "tests/core/DistributionContractCandidateTests.cs",
-        "webassist/build/windows/package.ps1",
+        "webassist/build/windows/nsis/Program.cs",
         "webassist/build/linux/package.sh",
         ".github/workflows/windows-service.yml",
         ".github/workflows/linux-systemd.yml",
@@ -867,7 +874,7 @@
     {
       "id": "WA-C-WINDOWS-INSTALLER-001",
       "kind": "positive",
-      "assertion": "Distribution candidate определяет один canonical Windows EXE с configurable user-visible product identity, elevation, machine-wide Program Files lifecycle, self-contained payload, automatic Windows Service, ARP/Installed Apps registration, exact DisplayVersion и standard uninstall при неизменных technical executable/service/lifecycle identifiers.",
+      "assertion": "Проверить UAC, самодостаточный EXE, Program Files, автозапуск службы WebAssistant и регистрацию с точным DisplayVersion. Проверить обновление NSIS с живым NAPS2.Worker, восстановление той же версии, отказ понижения, сохранность данных при откате и удалении. Посторонний файл должен остановить удаление до остановки службы. При зарегистрированном MSI/Burn разрешено только предложение ручного удаления.",
       "requirements": [
         "WA-WIN-INSTALL-001"
       ],
@@ -875,18 +882,24 @@
         "tests/core/DistributionContractCandidateTests.cs",
         "tests/core/SystemServiceProductTests.cs",
         "tests/core/ProductMetadataContractTests.cs",
-        "webassist/build/windows/installer/Package.wxs",
-        "webassist/build/windows/installer/Bundle.wxs",
+        "webassist/build/windows/nsis/installer.nsi",
+        "webassist/build/windows/upgrade-preflight/NsisUpgradeDecision.cs",
         "tests/windows-service/run-installer-acceptance.ps1",
         ".github/workflows/windows-service.yml",
         ".github/workflows/build-installers.yml",
-        ".github/workflows/installer-acceptance.yml"
+        ".github/workflows/installer-acceptance.yml",
+        "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs",
+        "tests/core/NsisResidualInstallTests.cs",
+        "tests/core/ProductAutonomyTests.cs",
+        "tests/windows-service/naps2-runtime-integrity.ps1",
+        "webassist/build/windows/upgrade-preflight/NsisUpgrade.cs",
+        "tests/core/NsisUpgradeTests.cs"
       ]
     },
     {
       "id": "WA-C-WINDOWS-PRESENTATION-001",
       "kind": "positive",
-      "assertion": "Canonical Windows Burn installer uses explicit repository-owned Russian WixStdBA localization and one repository-owned scanner+file graphical identity rendered reproducibly into the bundle EXE/ARP icon and standard installer logo without changing stable technical lifecycle identifiers.",
+      "assertion": "Проверить русский мастер NSIS и общий значок из исходного SVG для EXE и списка установленных приложений. Имя приложения берётся из метаданных. Для удаления старого MSI/Burn использовать отдельное подтверждённое имя либо нейтральное сообщение.",
       "requirements": [
         "WA-WIN-INSTALL-001",
         "WA-ARTIFACT-001",
@@ -895,7 +908,7 @@
       "evidence": [
         "tests/core/WindowsInstallerPresentationContractTests.cs",
         "tests/core/IconGeneratorTests.cs",
-        "webassist/build/windows/installer/localization/ru-RU.wxl",
+        "webassist/build/windows/nsis/installer.nsi",
         "webassist/build/windows/installer/branding/webassistant-icon.svg",
         ".github/workflows/windows-service.yml"
       ]
@@ -936,7 +949,7 @@
         "tests/core/InstallerArtifactContractTests.cs",
         "tests/core/ProductMetadataContractTests.cs",
         "tests/core/CiWorkflowContractTests.cs",
-        "webassist/build/common/write-provenance.ps1",
+        "webassist/build/windows/nsis/Program.cs",
         "webassist/build/common/write-provenance.sh",
         "tests/windows-service/run-installer-acceptance.ps1",
         "tests/linux-systemd/run-installer-acceptance.sh",

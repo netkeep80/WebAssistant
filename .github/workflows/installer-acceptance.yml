@@ -111,137 +111,56 @@ jobs:
           rm -rf -- "$RUNNER_TEMP/webassistant-linux-artifacts"
 
   windows-installer-acceptance:
-    name: Windows WiX installer lifecycle
+    name: Windows NSIS / ${{ matrix.scenario }}
     if: ${{ inputs.run_windows }}
     runs-on: windows-2025
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [lifecycle, legacy]
     steps:
-      - name: Checkout acceptance harness
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.source_ref }}
-
-      - name: Assert Windows acceptance harness
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($requiredPath in @(
-              'tests/windows-service/run-installer-acceptance.ps1',
-              'tests/windows-service/run-service-acceptance.ps1',
-              'tests/windows-service/run-upgrade-acceptance.ps1'
-          )) {
-              if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-                  throw "Missing Windows acceptance harness: $requiredPath"
-              }
-          }
-
-      - name: Download exact Windows producer artifact
-        uses: actions/download-artifact@v4
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
         with:
           name: webassistant-windows-installer-${{ inputs.source_ref }}
-          path: ${{ runner.temp }}/webassistant-windows-artifacts
-
-      - name: Download exact historical v0.3.21 release assets
+          path: ${{ runner.temp }}/windows-artifacts
+      - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'lifecycle'
+        with:
+          name: nsis-baseline-${{ inputs.source_ref }}
+          path: ${{ runner.temp }}/baseline-artifacts
+      - name: Install official TWAIN sample source
+        if: matrix.scenario == 'lifecycle'
+        shell: pwsh
+        run: tests/virtual-scanner/windows/install-twain-sample.ps1
+      - name: Verify the exact NSIS artifact on a disposable Windows machine
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_ref }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $version = (Get-Content webassist/VERSION -Raw).Trim()
+          $exe = Join-Path $env:RUNNER_TEMP "windows-artifacts/WebAssistant-win-x64-nsis-$version.exe"
+          $options = @{ ArtifactPath = $exe; ExpectedSourceSha = $env:SOURCE_SHA
+                        ExpectedVersion = $version; IsolatedTestMachine = $true }
+          if ($env:SCENARIO -eq 'legacy') {
+              $options.TestLegacyOwner = $true
+          } else {
+              $previous = Join-Path $env:RUNNER_TEMP 'baseline-artifacts/WebAssistant-win-x64-nsis-0.3.126.exe'
+              $ref = 'a0bd565e6c5c14fcbd6d6b6a349c197c83c766dc'
+              $options.PreviousArtifactPath = $options.DowngradeArtifactPath = $previous
+              $options.PreviousSourceSha = $options.DowngradeSourceSha = $ref
+              $options.PreviousVersion = $options.DowngradeVersion = '0.3.126'
+              $options.RequireLiveWorker = $true
+          }
+          ./tests/windows-service/run-installer-acceptance.ps1 @options
+      - name: Report the last installer diagnostics on failure
+        if: failure()
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP 'webassistant-windows-historical'
-          New-Item -Path $root -ItemType Directory -Force | Out-Null
-          $assets = @(
-              @{ Name = 'WebAssistant-win-x64-0.3.21.exe'; Url = 'https://github.com/netkeep80/WebAssistant/releases/download/v0.3.21/WebAssistant-win-x64-0.3.21.exe' },
-              @{ Name = 'WebAssistant-win-x64-0.3.21.exe.sha256'; Url = 'https://github.com/netkeep80/WebAssistant/releases/download/v0.3.21/WebAssistant-win-x64-0.3.21.exe.sha256' },
-              @{ Name = 'WebAssistant-win-x64-0.3.21.exe.provenance.json'; Url = 'https://github.com/netkeep80/WebAssistant/releases/download/v0.3.21/WebAssistant-win-x64-0.3.21.exe.provenance.json' }
-          )
-          foreach ($asset in $assets) {
-              Invoke-WebRequest -Uri $asset.Url -OutFile (Join-Path $root $asset.Name)
-          }
-
-      - name: Verify and exercise exact Windows installer bytes
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $artifactRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-artifacts'
-          $artifacts = @(Get-ChildItem -LiteralPath $artifactRoot -Filter 'WebAssistant-win-x64-*.exe' -File)
-          if ($artifacts.Count -ne 1) {
-              throw "Expected exactly one canonical Windows EXE; found $($artifacts.Count)."
-          }
-
-          $artifact = $artifacts[0].FullName
-          .\tests\windows-service\run-installer-acceptance.ps1 `
-              -ArtifactPath $artifact `
-              -Sha256Path "$artifact.sha256" `
-              -ProvenancePath "$artifact.provenance.json" `
-              -Port 17654
-
-      - name: Exercise exact historical live-worker upgrade
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $candidateRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-artifacts'
-          $candidate = @(Get-ChildItem -LiteralPath $candidateRoot -Filter 'WebAssistant-win-x64-*.exe' -File)
-          if ($candidate.Count -ne 1) {
-              throw "Expected exactly one candidate Windows EXE; found $($candidate.Count)."
-          }
-
-          $historicalRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-historical'
-          $historical = Join-Path $historicalRoot 'WebAssistant-win-x64-0.3.21.exe'
-
-          .\tests\windows-service\run-upgrade-acceptance.ps1 `
-              -CandidateArtifactPath $candidate[0].FullName `
-              -CandidateSha256Path "$($candidate[0].FullName).sha256" `
-              -CandidateProvenancePath "$($candidate[0].FullName).provenance.json" `
-              -HistoricalArtifactPath $historical `
-              -HistoricalSha256Path "$historical.sha256" `
-              -HistoricalProvenancePath "$historical.provenance.json" `
-              -Port 17654
-
-      - name: Emergency exact-bundle cleanup
-        if: always()
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          Stop-Service -Name 'WebAssistant' -Force -ErrorAction SilentlyContinue
-
-          $artifactRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-artifacts'
-          $candidate = Get-ChildItem -LiteralPath $artifactRoot -Filter 'WebAssistant-win-x64-*.exe' -File -ErrorAction SilentlyContinue |
-              Select-Object -First 1
-          $historical = Join-Path $env:RUNNER_TEMP 'webassistant-windows-historical\WebAssistant-win-x64-0.3.21.exe'
-
-          $installedEntry = Get-ItemProperty `
-              -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', `
-                    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' `
-              -ErrorAction SilentlyContinue |
-              Where-Object { $_.DisplayName -eq 'WebAssistant' } |
-              Select-Object -First 1
-          $service = Get-Service -Name 'WebAssistant' -ErrorAction SilentlyContinue
-
-          if ($installedEntry -or $service) {
-              $candidatePath = if ($candidate) { $candidate.FullName } else { $null }
-              foreach ($bundle in @($candidatePath, $historical)) {
-                  if ([string]::IsNullOrWhiteSpace($bundle) -or -not (Test-Path -LiteralPath $bundle -PathType Leaf)) {
-                      continue
-                  }
-                  try {
-                      $cleanup = Start-Process `
-                          -FilePath $bundle `
-                          -ArgumentList @('/uninstall', '/quiet', '/norestart') `
-                          -Wait `
-                          -PassThru
-                      if ($cleanup.ExitCode -eq 0) {
-                          break
-                      }
-                      Write-Warning "Exact bundle cleanup exited with $($cleanup.ExitCode): $bundle"
-                  }
-                  catch {
-                      Write-Warning "Exact bundle cleanup failed for ${bundle}: $($_.Exception.Message)"
-                  }
-              }
-          }
-
-          foreach ($root in @(
-              (Join-Path $env:RUNNER_TEMP 'webassistant-windows-artifacts'),
-              (Join-Path $env:RUNNER_TEMP 'webassistant-windows-historical'))) {
-              if (Test-Path -LiteralPath $root) {
-                  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-              }
-          }
+          $log = Join-Path $env:TEMP 'WebAssistant-UpgradePreflight.log'
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
