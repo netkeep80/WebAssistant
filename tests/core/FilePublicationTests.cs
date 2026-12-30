@@ -283,7 +283,14 @@ public sealed class FilePublicationTests : IDisposable
         _ = Umask(0x3F); // 0077
         using var child = new LinuxRootedFileSystem(crashRoot);
         await child.CreateDirectoryAsync("directory");
+        Assert.Equal(0x3Fu, Umask(0x3F));
         Assert.Equal((UnixFileMode)0x1FF, File.GetUnixFileMode(Path.Combine(crashRoot, "directory")));
+
+        var conflict = await Assert.ThrowsAsync<FileSystemOperationException>(() =>
+            child.CreateDirectoryAsync("directory").AsTask());
+        Assert.Equal(FileSystemErrorCodes.DestinationExists, conflict.Code);
+        Assert.Equal(0x3Fu, Umask(0x3F));
+
         await child.PublishNewFileAsync("mode.bin", new MemoryStream("mode"u8.ToArray()));
         Assert.Equal((UnixFileMode)0x1B4, File.GetUnixFileMode(Path.Combine(crashRoot, "mode.bin")));
         await child.DeleteFileAsync("mode.bin");
