@@ -10,7 +10,7 @@ using Microsoft.Win32;
 
 namespace WebAssistant.UpgradePreflight;
 
-// NSIS-only transaction. The canonical WiX preflight/migration is unchanged.
+// Service, file and registration changes share one recoverable update transaction.
 [SupportedOSPlatform("windows")]
 internal sealed class NsisUpgrade
 {
@@ -55,6 +55,7 @@ internal sealed class NsisUpgrade
                 case "--inspect-nsis":
                     if (mode is NsisInstallMode.Clean or NsisInstallMode.Upgrade)
                         self.CheckBeforeInstall(allowMissingDirectories: mode == NsisInstallMode.Clean);
+                    if (mode == NsisInstallMode.RemoveMsi) Program.TryWriteDiagnostic("nsis-manual-removal-required");
                     return (int)mode;
                 case "--prepare-nsis-install":
                     Require(mode == NsisInstallMode.Clean, "Владелец изменился перед подготовкой.");
@@ -112,6 +113,7 @@ internal sealed class NsisUpgrade
             msiProducts.Add(code.ToString());
         }
         var msi = msiProducts.Count > 0;
+        var visibleNames = new List<string>();
         var conflict = false;
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
@@ -127,8 +129,13 @@ internal sealed class NsisUpgrade
                     conflict |= !nsis || view != RegistryView.Registry64;
                     continue;
                 }
-                if (NsisResidualInstall.IsBundleOwner(owner.GetValue("BundleUpgradeCode"))) msi = true;
-                else if (!msiProducts.Contains(name) && NsisResidualInstall.IsInstallRoot(owner.GetValue("InstallLocation") as string, root)) conflict = true;
+                if (NsisResidualInstall.IsBundleOwner(owner.GetValue("BundleUpgradeCode")) || msiProducts.Contains(name))
+                {
+                    msi = true;
+                    if (owner.GetValue("SystemComponent") is not 1 && owner.GetValue("DisplayName") is string label)
+                        visibleNames.Add(label);
+                }
+                else if (NsisResidualInstall.IsInstallRoot(owner.GetValue("InstallLocation") as string, root)) conflict = true;
             }
         }
         var service = environment.TryGetWebAssistantService(); // 1072 and query failures fail closed
@@ -164,6 +171,8 @@ internal sealed class NsisUpgrade
             if (NsisUpgradeDecision.ParseVersion(installed) is null) throw new UpgradePreflightException("Неизвестная установленная версия.");
             throw new UpgradePreflightException($"Понижение версии запрещено: {installed} → {incoming}.");
         }
+        if (mode == NsisInstallMode.RemoveMsi && NsisResidualInstall.RemovalName(visibleNames) is { } displayName)
+            Program.TryWriteNsisReason(displayName);
         return mode;
     }
 

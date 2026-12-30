@@ -8,39 +8,20 @@ public sealed class IsolatedExportRootAcceptanceTests
     public void WindowsServiceWorkflow_BuildsOnceFromCopiedExportRootAndConsumesArtifact()
     {
         var workflow = ReadRequired(".github/workflows/windows-service.yml");
-        var lifecycle = ReadRequired("tests/windows-service/run-service-acceptance.ps1");
-        var consumer = ReadRequired("tests/windows-service/run-installer-acceptance.ps1");
-        var upgradeConsumer = ReadRequired("tests/windows-service/run-upgrade-acceptance.ps1");
-
-        Assert.Contains("build-windows-installer:", workflow, StringComparison.Ordinal);
-        Assert.Contains("windows-installer-acceptance:", workflow, StringComparison.Ordinal);
-        Assert.Contains("WEBASSISTANT_EXPORT_ROOT", workflow, StringComparison.Ordinal);
-        Assert.Contains("Join-Path $env:GITHUB_WORKSPACE 'webassist'", workflow, StringComparison.Ordinal);
-        Assert.Contains("WebAssistant.sln", workflow, StringComparison.Ordinal);
-        Assert.Contains(".gitlab-ci.yml", workflow, StringComparison.Ordinal);
-        Assert.Contains("README.md", workflow, StringComparison.Ordinal);
-        Assert.Contains("build/windows/package.bat", workflow, StringComparison.Ordinal);
-        Assert.Contains("actions/upload-artifact@v4", workflow, StringComparison.Ordinal);
-        Assert.Contains("actions/download-artifact@v4", workflow, StringComparison.Ordinal);
-        Assert.Contains("run-installer-acceptance.ps1", workflow, StringComparison.Ordinal);
-        Assert.Contains("run-upgrade-acceptance.ps1", workflow, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("-ProductRoot", workflow, StringComparison.Ordinal);
-        Assert.DoesNotContain("[string]$ProductRoot", lifecycle, StringComparison.Ordinal);
-        Assert.DoesNotContain("package.bat", lifecycle, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("dotnet publish", lifecycle, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Set-Content", lifecycle, StringComparison.OrdinalIgnoreCase);
-
-        Assert.Contains("run-service-acceptance.ps1", consumer, StringComparison.Ordinal);
-        Assert.DoesNotContain("dotnet publish", consumer, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("package.bat", consumer, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("package.ps1", consumer, StringComparison.OrdinalIgnoreCase);
-
-        Assert.DoesNotContain("dotnet publish", upgradeConsumer, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("package.bat", upgradeConsumer, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("package.ps1", upgradeConsumer, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("HistoricalArtifactPath", upgradeConsumer, StringComparison.Ordinal);
-        Assert.Contains("CandidateArtifactPath", upgradeConsumer, StringComparison.Ordinal);
+        var build = ReadRequired(".github/workflows/build-installers.yml");
+        var acceptance = ReadRequired(".github/workflows/installer-acceptance.yml");
+        Assert.Contains("uses: ./.github/workflows/build-installers.yml", workflow);
+        Assert.Contains("uses: ./.github/workflows/installer-acceptance.yml", workflow);
+        Assert.Contains("needs: build-windows-installer", workflow);
+        Assert.DoesNotContain("package.", workflow);
+        Assert.Contains("cp -a \"$2/.\" \"$export_root/\"", build);
+        Assert.Contains("\"$export_root/build/windows/nsis/package.sh\"", build);
+        Assert.Contains("build/windows/upgrade-preflight/WebAssistant.UpgradePreflight.csproj", build);
+        Assert.Contains("build_nsis windows webassist", build);
+        Assert.Contains("build_nsis baseline previous/webassist", build);
+        Assert.Contains("tests/windows-service/run-installer-acceptance.ps1", acceptance);
+        Assert.Contains("tests/virtual-scanner/windows/install-twain-sample.ps1", acceptance);
+        Assert.DoesNotContain("build/windows/nsis/package.", acceptance);
     }
 
     [Fact]

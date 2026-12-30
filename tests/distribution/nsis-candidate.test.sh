@@ -145,8 +145,13 @@ reject_match -Fq '${If} $2 != ${KIND}' installer.nsi
 sed -n '/^Function \.onInit$/,/^FunctionEnd$/p' installer.nsi |
     grep -F 'MessageBox MB_OK|MB_ICONSTOP' | grep -F '«$ProductDisplayName»' | grep -Fq '$FailureReason'
 grep -Fq 'StrCpy $ProductDisplayName $R3' installer.nsi
-grep -Fq 'StrCpy $RemovalName $ProductDisplayName' installer.nsi
-grep -Fq 'приложение «$RemovalName»' installer.nsi
+reject_match -Fq 'StrCpy $RemovalName $ProductDisplayName' installer.nsi
+grep -Fq 'StrCpy $RemovalName "«$HelperReason»"' installer.nsi
+grep -Fq 'приложение $RemovalName' installer.nsi
+# Check the generated allow-list before stopping the service, including nested files.
+grep -Fq 'StrCmp $1 "WebAssistant.exe" known_' check-dirs.nsh
+grep -Fq 'StrCmp $1 "uninstall.exe" known_' check-dirs.nsh
+sed -n '/^Section "Uninstall"/,/--stop-nsis/p' installer.nsi | grep -Fq '!include "check-dirs.nsh"'
 grep -Fq 'Открыть список установленных программ сейчас?' installer.nsi
 grep -Fq 'IfSilent done' installer.nsi
 grep -Fxq '  ExecShell "open" "$SYSDIR\control.exe" "/name Microsoft.ProgramsAndFeatures" SW_SHOWNORMAL' installer.nsi

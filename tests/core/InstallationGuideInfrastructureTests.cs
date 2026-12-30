@@ -108,7 +108,7 @@ public sealed class InstallationGuideInfrastructureTests
             var expanded = File.ReadAllText(output);
             Assert.DoesNotContain("{{WIN_ARTIFACT_IDENTITY}}", expanded, StringComparison.Ordinal);
             Assert.DoesNotContain("{{ALT_UNINSTALL}}", expanded, StringComparison.Ordinal);
-            Assert.Contains($"WebAssistant-win-x64-{fixture.Version}.exe", expanded, StringComparison.Ordinal);
+            Assert.Contains($"WebAssistant-win-x64-nsis-{fixture.Version}.exe", expanded, StringComparison.Ordinal);
             Assert.Contains($"WebAssistant-linux-x64-{fixture.Version}.zip", expanded, StringComparison.Ordinal);
         }
         finally
@@ -256,7 +256,7 @@ public sealed class InstallationGuideInfrastructureTests
             version,
             artifacts = new
             {
-                windows = new { filename = $"WebAssistant-win-x64-{version}.exe", sha256 = new string('1', 64) },
+                windows = new { filename = $"WebAssistant-win-x64-nsis-{version}.exe", sha256 = new string('1', 64) },
                 linux = new { filename = $"WebAssistant-linux-x64-{version}.zip", sha256 = new string('2', 64) }
             },
             altTarget = new { osName = "fixture", osVersion = "fixture", completed = false },

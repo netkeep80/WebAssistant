@@ -65,10 +65,11 @@ PY
   printf '%s\t%s\n' "$name" "$actual_sha"
 }
 
-windows="${artifact_root}/WebAssistant-win-x64-${version}.exe"
+source "$(dirname -- "${BASH_SOURCE[0]}")/windows-layout.sh"
+windows="${artifact_root}/$windows_name"
 linux="${artifact_root}/WebAssistant-linux-x64-${version}.zip"
 
-windows_result="$(verify_one "$windows" "win-x64" "build/windows/package.bat")"
+windows_result="$(verify_one "$windows" "win-x64" "$windows_producer")"
 linux_result="$(verify_one "$linux" "linux-x64" "build/linux/package.sh")"
 
 windows_sha="${windows_result#*$'\t'}"

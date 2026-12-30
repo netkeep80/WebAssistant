@@ -101,7 +101,7 @@ public sealed class CurrentStateDocumentationTests
         var windows = ReadRepositoryFile("webassist/docs/windows-service.md");
         var linux = ReadRepositoryFile("webassist/docs/linux-service.md");
 
-        Assert.Contains("<installerBaseName>-win-x64-<VERSION>.exe", windows, StringComparison.Ordinal);
+        Assert.Contains("<installerBaseName>-win-x64-nsis-<VERSION>.exe", windows, StringComparison.Ordinal);
         Assert.Contains("публичном значении по умолчанию", windows, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("WebAssistant", windows, StringComparison.Ordinal);
 

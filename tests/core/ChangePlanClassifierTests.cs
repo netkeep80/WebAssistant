@@ -60,7 +60,7 @@ public sealed class ChangePlanClassifierTests
     public void WindowsDistributionChange_RequiresSharedWindowsInstaller()
     {
         AssertPlan(
-            ["webassist/build/windows/package.ps1", "webassist/VERSION"],
+            ["webassist/build/windows/nsis/Program.cs", "webassist/VERSION"],
             core: true,
             linuxSystemd: false,
             windowsService: true,
@@ -185,7 +185,7 @@ public sealed class ChangePlanClassifierTests
     {
         AssertPlan(
             [
-                "webassist/build/windows/package.ps1",
+                "webassist/build/windows/nsis/Program.cs",
                 "webassist/build/linux/package.sh",
                 "webassist/VERSION"
             ],

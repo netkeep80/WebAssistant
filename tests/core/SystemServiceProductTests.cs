@@ -91,28 +91,17 @@ public sealed class SystemServiceProductTests
         var product = Path.Combine(root, "webassist");
         var projectPath = Path.Combine(product, "src", "WebAssistant", "WebAssistant.csproj");
         var programPath = Path.Combine(product, "src", "WebAssistant", "Program.cs");
-        var packageScript = Path.Combine(product, "build", "windows", "package.ps1");
-        var packageBatch = Path.Combine(product, "build", "windows", "package.bat");
-        var installerRoot = Path.Combine(product, "build", "windows", "installer");
-        var packageProject = Path.Combine(installerRoot, "WebAssistant.Package.wixproj");
-        var packageDefinition = Path.Combine(installerRoot, "Package.wxs");
-        var bundleProject = Path.Combine(installerRoot, "WebAssistant.Bundle.wixproj");
-        var bundleDefinition = Path.Combine(installerRoot, "Bundle.wxs");
+        var packageDefinition = Path.Combine(product, "build", "windows", "nsis", "installer.nsi");
         var installScript = Path.Combine(product, "install", "windows", "install.ps1");
         var installBatch = Path.Combine(product, "install", "windows", "install.bat");
         var uninstallScript = Path.Combine(product, "install", "windows", "uninstall.ps1");
         var uninstallBatch = Path.Combine(product, "install", "windows", "uninstall.bat");
         var documentation = Path.Combine(product, "docs", "windows-service.md");
         var acceptance = Path.Combine(root, "tests", "windows-service", "run-service-acceptance.ps1");
-        var upgradeAcceptance = Path.Combine(root, "tests", "windows-service", "run-upgrade-acceptance.ps1");
+        var upgradeAcceptance = Path.Combine(root, "tests", "windows-service", "run-installer-acceptance.ps1");
         var workflow = Path.Combine(root, ".github", "workflows", "windows-service.yml");
 
-        Assert.True(File.Exists(packageScript));
-        Assert.True(File.Exists(packageBatch));
-        Assert.True(File.Exists(packageProject));
         Assert.True(File.Exists(packageDefinition));
-        Assert.True(File.Exists(bundleProject));
-        Assert.True(File.Exists(bundleDefinition));
 
         // Accepted v0.2 still requires these legacy evidence paths. They are no longer
         // the canonical installer implementation surface and must not be packaged.
@@ -148,59 +137,13 @@ public sealed class SystemServiceProductTests
         Assert.Contains("Configure<HostOptions>", windowsRegistrationBlock, StringComparison.Ordinal);
         Assert.Contains("ShutdownTimeout = TimeSpan.FromSeconds(20)", windowsRegistrationBlock, StringComparison.Ordinal);
 
-        var packageText = File.ReadAllText(packageScript);
-        Assert.Contains("win-x64", packageText, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("--self-contained true", packageText, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("WebAssistant.Package.wixproj", packageText, StringComparison.Ordinal);
-        Assert.Contains("WebAssistant.Bundle.wixproj", packageText, StringComparison.Ordinal);
-        Assert.Contains("$artifactName = \"$installerBaseName-win-x64-$version.exe\"", packageText, StringComparison.Ordinal);
-        Assert.DoesNotContain("install.ps1", packageText, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("uninstall.ps1", packageText, StringComparison.OrdinalIgnoreCase);
-
-        var packageProjectText = File.ReadAllText(packageProject);
-        var bundleProjectText = File.ReadAllText(bundleProject);
-        Assert.Contains("WixToolset.Sdk/7.0.0", packageProjectText, StringComparison.Ordinal);
-        Assert.Contains("WixToolset.Sdk/7.0.0", bundleProjectText, StringComparison.Ordinal);
-        Assert.Contains("WixToolset.BootstrapperApplications.wixext", bundleProjectText, StringComparison.Ordinal);
-        Assert.Contains("Version=\"7.0.0\"", bundleProjectText, StringComparison.Ordinal);
-
-        var wixPackage = XDocument.Load(packageDefinition);
-        var wixPackageElement = wixPackage.Descendants().Single(element => element.Name.LocalName == "Package");
-        Assert.Equal("$(var.ProductVersion)", wixPackageElement.Attribute("Version")?.Value);
-        Assert.Equal("perMachine", wixPackageElement.Attribute("Scope")?.Value);
-
-        var programFilesDirectory = wixPackage.Descendants().Single(element =>
-            element.Name.LocalName == "StandardDirectory" &&
-            element.Attribute("Id")?.Value == "ProgramFiles64Folder");
-        Assert.NotNull(programFilesDirectory);
-
-        var serviceInstall = wixPackage.Descendants().Single(element => element.Name.LocalName == "ServiceInstall");
-        Assert.Equal("WebAssistant", serviceInstall.Attribute("Name")?.Value);
-        Assert.Equal("auto", serviceInstall.Attribute("Start")?.Value);
-        Assert.Equal("ownProcess", serviceInstall.Attribute("Type")?.Value);
-
-        var serviceControl = wixPackage.Descendants().Single(element => element.Name.LocalName == "ServiceControl");
-        Assert.Equal("WebAssistant", serviceControl.Attribute("Name")?.Value);
-        Assert.Equal("install", serviceControl.Attribute("Start")?.Value);
-        Assert.Equal("both", serviceControl.Attribute("Stop")?.Value);
-        Assert.Equal("uninstall", serviceControl.Attribute("Remove")?.Value);
-
-        var wixBundle = XDocument.Load(bundleDefinition);
-        var bundle = wixBundle.Descendants().Single(element => element.Name.LocalName == "Bundle");
-        Assert.Equal("$(var.ProductVersion)", bundle.Attribute("Version")?.Value);
-        Assert.Equal("yes", bundle.Attribute("Compressed")?.Value);
-
-        var msiPackage = wixBundle.Descendants().Single(element => element.Name.LocalName == "MsiPackage");
-        Assert.Equal("yes", msiPackage.Attribute("ForcePerMachine")?.Value);
-        Assert.Equal("no", msiPackage.Attribute("Visible")?.Value);
-        Assert.Equal("yes", msiPackage.Attribute("Vital")?.Value);
-
-        var packageBatText = File.ReadAllText(packageBatch);
-        Assert.Contains("%~dp0", packageBatText, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("--list-sdks", packageBatText, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("WEBASSISTANT_DOTNET_EXE", packageBatText, StringComparison.Ordinal);
-        Assert.Contains("%ProgramFiles%\\dotnet\\dotnet.exe", packageBatText, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("winget install", packageBatText, StringComparison.OrdinalIgnoreCase);
+        var nsis = File.ReadAllText(packageDefinition);
+        Assert.Contains("RequestExecutionLevel admin", nsis);
+        Assert.Contains(@"$PROGRAMFILES64\WebAssistant", nsis);
+        Assert.Contains("create WebAssistant binPath=", nsis);
+        Assert.Contains("start= auto", nsis);
+        Assert.Contains("start WebAssistant", nsis);
+        Assert.Contains("delete WebAssistant", nsis);
 
         var acceptanceText = File.ReadAllText(acceptance);
         Assert.Contains("/v1/scanners", acceptanceText, StringComparison.Ordinal);
@@ -213,13 +156,10 @@ public sealed class SystemServiceProductTests
         Assert.Contains("Assert-NoPackageWorkers", acceptanceText, StringComparison.Ordinal);
 
         var upgradeText = File.ReadAllText(upgradeAcceptance);
-        Assert.Contains("$candidateWorkers = @(Wait-PackageOwnedWorker -ParentProcessId $candidateServicePid)", upgradeText, StringComparison.Ordinal);
-        Assert.Contains("$candidateWorkerIdentities", upgradeText, StringComparison.Ordinal);
-        Assert.Contains("Candidate NAPS2.Worker after Stop-Service", upgradeText, StringComparison.Ordinal);
-
-        var workerCapture = upgradeText.IndexOf("$candidateWorkers = @(Wait-PackageOwnedWorker -ParentProcessId $candidateServicePid)", StringComparison.Ordinal);
-        var workerStop = upgradeText.IndexOf("Stop-Service -Name $serviceName", workerCapture, StringComparison.Ordinal);
-        Assert.True(workerCapture >= 0 && workerStop > workerCapture);
+        Assert.Contains("$oldProcesses = @(Get-UpgradeProcesses)", upgradeText);
+        Assert.Contains("$repairProcesses = @(Get-UpgradeProcesses)", upgradeText);
+        Assert.Contains("$prior = @(Get-UpgradeProcesses)", upgradeText);
+        Assert.Contains("Assert-ProcessIdentityGone $old", upgradeText);
     }
 
     private static string FindRepositoryRoot()

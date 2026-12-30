@@ -26,7 +26,7 @@ public sealed class ConfigurationOwnershipTests
     [Fact]
     public void CanonicalProducers_SelectSourceAppsettingsOrSharedSafeDefaultAtPackageTime()
     {
-        var windows = ReadRequired("webassist/build/windows/package.ps1");
+        var windows = ReadRequired("webassist/build/windows/nsis/Program.cs");
         var linux = ReadRequired("webassist/build/linux/package.sh");
 
         Assert.Contains("src/WebAssistant/appsettings.json", windows, StringComparison.Ordinal);
@@ -56,53 +56,14 @@ public sealed class ConfigurationOwnershipTests
     }
 
     [Fact]
-    public void WindowsWixInstaller_InstallsPersistentConfigOutsideProgramFilesAndRefreshesExample()
+    public void WindowsSeedIsSeparateFromProgramFilesAndOnlyTheExampleIsReplaced()
     {
-        var package = ReadRequired("webassist/build/windows/installer/Package.wxs");
-
-        Assert.Contains(
-            "<Exclude Files=\"$(var.PayloadRoot)\\appsettings.json\" />",
-            package,
-            StringComparison.Ordinal);
-        Assert.Contains("Id=\"WebAssistantConfigurationComponent\"", package, StringComparison.Ordinal);
-        Assert.Contains(
-            "Id=\"WebAssistantConfigurationComponent\"\n        Directory=\"WEBAssistantConfigDirectory\"\n        Guid=\"*\"\n        Permanent=\"yes\"\n        NeverOverwrite=\"yes\"",
-            package,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "Id=\"WebAssistantConfigurationComponent\"\n        Directory=\"INSTALLFOLDER\"",
-            package,
-            StringComparison.Ordinal);
-        Assert.Contains("Id=\"WebAssistantConfigurationFile\"", package, StringComparison.Ordinal);
-        Assert.Contains(
-            "Source=\"$(var.PayloadRoot)\\appsettings.json\"",
-            package,
-            StringComparison.Ordinal);
-        Assert.Contains("WEBAssistantConfigDirectory", package, StringComparison.Ordinal);
-        Assert.Contains("Name=\"config\"", package, StringComparison.Ordinal);
-        Assert.Contains("Id=\"WebAssistantExampleConfigurationComponent\"", package, StringComparison.Ordinal);
-        Assert.Contains(
-            "Source=\"$(var.PayloadRoot)\\appsettings.example.json\"",
-            package,
-            StringComparison.Ordinal);
-        Assert.Contains("Name=\"appsettings.example.json\"", package, StringComparison.Ordinal);
-        Assert.Contains("On=\"install\"", package, StringComparison.Ordinal);
-        Assert.Contains("Permanent=\"yes\"", package, StringComparison.Ordinal);
-        Assert.Contains("KeyPath=\"yes\"", package, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WindowsWixInstaller_RemovesHistoricalProductAfterCandidateComponentsAreInstalled()
-    {
-        var package = ReadRequired("webassist/build/windows/installer/Package.wxs");
-
-        Assert.Contains("<MajorUpgrade", package, StringComparison.Ordinal);
-        Assert.Contains("Schedule=\"afterInstallExecute\"", package, StringComparison.Ordinal);
-        Assert.Contains(
-            "DowngradeErrorMessage=\"!(loc.WixDowngradePreventedMessage)\"",
-            package,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("AllowDowngrades=\"yes\"", package, StringComparison.Ordinal);
+        var helper = ReadRequired("webassist/build/windows/upgrade-preflight/NsisUpgrade.cs");
+        Assert.Contains("Config, replace: false", helper);
+        Assert.Contains("Example, replace: true", helper);
+        var producer = ReadRequired("webassist/build/windows/nsis/Program.cs");
+        Assert.Contains("File.Delete(W(\"app/appsettings.json\"))", producer);
+        Assert.Contains("File.Delete(W(\"app/appsettings.example.json\"))", producer);
     }
 
     [Fact]

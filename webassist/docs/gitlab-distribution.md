@@ -79,13 +79,13 @@ CI конфигурационного репозитория самостоят�
 
 ## NSIS: ручная сборка и нативная приёмка
 
-GitLab собирает и публикует NSIS EXE как Windows-платформу общего релиза. WiX остаётся в продукте и сохраняет действующий entrypoint и испытания до отдельного решения по миграции.
+Для Windows используется один EXE NSIS. Публикуются проверенные байты упаковщика без переименования. Выпущенные ранее файлы сохраняют прежние имена.
 
-Для изолированной проверки в Linux builder вызовите `bash build/windows/nsis/package.sh artifacts/windows-nsis-candidate` и, при необходимости, `bash build/linux/package.sh artifacts/altlinux-candidate` непосредственно из корня продукта. Укажите точную ревизию в `WEBASSISTANT_SOURCE_SHA`; сохраните EXE/ZIP и sidecar-файлы локально для испытаний. Не выполняйте промышленную публикацию кандидатных байтов.
+Для изолированной проверки в Linux builder вызовите `bash build/windows/nsis/package.sh artifacts/windows-x64` и, при необходимости, `bash build/linux/package.sh artifacts/altlinux-candidate` непосредственно из корня продукта. Укажите точную ревизию в `WEBASSISTANT_SOURCE_SHA`; сохраните EXE/ZIP и sidecar-файлы локально для испытаний. Не выполняйте промышленную публикацию кандидатных байтов.
 
-Имя кандидата: `<installerBaseName>-win-x64-nsis-<VERSION>.exe`.
+Имя установщика — `<installerBaseName>-win-x64-nsis-<VERSION>.exe`.
 
-Ручная сборка кандидата под Windows: из корня продукта выполнить `build\windows\nsis\package.bat` (или передать выходной каталог первым аргументом, в том числе из другого текущего каталога). По умолчанию результат в `artifacts/windows-nsis-candidate/`. Launcher проверяет активный .NET SDK 10 и NSIS 3.09 в стандартных каталогах и PATH; при отсутствии подходящего инструмента автоматически вызывает WinGet (`Microsoft.DotNet.SDK.10`, `NSIS.NSIS --version 3.09`), затем повторно проверяет инструменты, не требуя обновления PATH текущей консоли. WinGet, доступ к его источнику и необходимые права нужны только для установки отсутствующих инструментов. Не отключается проверка хеша, не форсируется понижение версии установленного NSIS. Явные `WEBASSISTANT_MAKENSIS_EXE` / `WEBASSISTANT_DOTNET_EXE` проверяются без автоматической подмены. Если установка блокируется политикой, сетью, правами или активный SDK остаётся другой версии, сборка завершается с ошибкой. Windows не требует Bash, WSL, Docker или Wine. Общий C# producer вызывается обоими entrypoint и сохраняет схему SHA-256/provenance; `packageEntrypoint` отражает фактически использованный launcher. Прежний `build/windows/package.bat` остаётся WiX до этапа B. При ручной сборке можно явно задать `WEBASSISTANT_SOURCE_SHA` точной ревизией исходников; без неё provenance содержит `unknown`. Существующие выходные файлы не перезаписываются.
+Ручная сборка под Windows выполняется из корня продукта. Запустите `build\windows\nsis\package.bat` (или передать выходной каталог первым аргументом, в том числе из другого текущего каталога). По умолчанию результат в `artifacts/windows-x64/`. Launcher проверяет активный .NET SDK 10 и NSIS 3.09 в стандартных каталогах и PATH; при отсутствии подходящего инструмента автоматически вызывает WinGet (`Microsoft.DotNet.SDK.10`, `NSIS.NSIS --version 3.09`), затем повторно проверяет инструменты, не требуя обновления PATH текущей консоли. WinGet, доступ к его источнику и необходимые права нужны только для установки отсутствующих инструментов. Не отключается проверка хеша, не форсируется понижение версии установленного NSIS. Явные `WEBASSISTANT_MAKENSIS_EXE` / `WEBASSISTANT_DOTNET_EXE` проверяются без автоматической подмены. Если установка блокируется политикой, сетью, правами или активный SDK остаётся другой версии, сборка завершается с ошибкой. Windows не требует Bash, WSL, Docker или Wine. Общий C# producer вызывается обоими entrypoint и сохраняет схему SHA-256/provenance; `packageEntrypoint` отражает фактически использованный launcher. Прежний `build/windows/package.bat` остаётся WiX до этапа B. При ручной сборке можно явно задать `WEBASSISTANT_SOURCE_SHA` точной ревизией исходников; без неё provenance содержит `unknown`. Существующие выходные файлы не перезаписываются.
 
 ### Проверка на Windows
 
@@ -106,7 +106,7 @@ $test = @{
     DowngradeSourceSha = $oldSourceSha
     DowngradeVersion = '0.3.124'
 }
-.\tests\windows-service\run-nsis-candidate-acceptance.ps1 @test
+.\tests\windows-service\run-installer-acceptance.ps1 @test
 ```
 
 | Отдельный прогон из снимка | Что проверить |

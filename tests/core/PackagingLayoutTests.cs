@@ -11,7 +11,7 @@ public sealed class PackagingLayoutTests
         {
             "webassist/build/linux/package.sh",
             "webassist/build/windows/package.bat",
-            "webassist/build/windows/package.ps1",
+            "webassist/build/windows/nsis/package.sh",
             "webassist/install/linux/install.sh",
             "webassist/install/linux/uninstall.sh",
             "webassist/install/linux/webassist.service",
@@ -34,7 +34,7 @@ public sealed class PackagingLayoutTests
         var expectedFiles = new[]
         {
             "webassist/build/common/default-appsettings.json",
-            "webassist/build/common/write-provenance.ps1",
+            "webassist/build/windows/nsis/Program.cs",
             "webassist/build/common/write-provenance.sh"
         };
 
@@ -111,16 +111,12 @@ public sealed class PackagingLayoutTests
     }
 
     [Fact]
-    public void WindowsPackage_BootstrapsDotNet10AndResolvesProductRootFromScript()
+    public void WindowsPackage_RoutesBothLaunchersToOnePackager()
     {
-        var batch = ReadRequired("webassist/build/windows/package.bat");
-        var powershell = ReadRequired("webassist/build/windows/package.ps1");
-
-        Assert.Contains("%~dp0", batch);
-        Assert.Contains("Microsoft.DotNet.SDK.10", batch);
-        Assert.Contains("$PSScriptRoot", powershell);
-        Assert.Contains("src/WebAssistant/WebAssistant.csproj", powershell);
-        Assert.Contains("WebAssistant.exe", powershell);
+        var wrapper = ReadRequired("webassist/build/windows/package.bat");
+        Assert.Contains(@"%~dp0nsis\package.bat", wrapper);
+        foreach (var ext in new[] { "sh", "bat" })
+            Assert.Contains("NsisPackager.csproj", ReadRequired($"webassist/build/windows/nsis/package.{ext}"));
     }
 
     [Fact]

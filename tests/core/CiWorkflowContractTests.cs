@@ -80,7 +80,7 @@ public sealed class CiWorkflowContractTests
         Assert.Contains("build-linux-installer:", build, StringComparison.Ordinal);
         Assert.Contains("build-windows-installer:", build, StringComparison.Ordinal);
         Assert.Contains("build/linux/package.sh", build, StringComparison.Ordinal);
-        Assert.Contains("build/windows/package.bat", build, StringComparison.Ordinal);
+        Assert.Contains("build/windows/nsis/package.sh", build, StringComparison.Ordinal);
         Assert.Contains("actions/upload-artifact@v4", build, StringComparison.Ordinal);
         Assert.Contains("webassistant-linux-installer-${{ inputs.source_ref }}", build, StringComparison.Ordinal);
         Assert.Contains("webassistant-windows-installer-${{ inputs.source_ref }}", build, StringComparison.Ordinal);
@@ -108,7 +108,7 @@ public sealed class CiWorkflowContractTests
             Assert.Contains("if: success() && vars.ALT_CACHE_FORCE_ONLINE != 'true' && steps.alt-restore.outputs.cache-hit != 'true'", workflow, StringComparison.Ordinal);
             Assert.DoesNotContain("restore-keys:", workflow, StringComparison.Ordinal);
         }
-        Assert.DoesNotContain("build/windows/package.bat", acceptance, StringComparison.Ordinal);
+        Assert.DoesNotContain("build/windows/nsis/package.sh", acceptance, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet publish", acceptance, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("actions/setup-dotnet", acceptance, StringComparison.OrdinalIgnoreCase);
 
@@ -265,16 +265,16 @@ public sealed class CiWorkflowContractTests
             root,
             "tests",
             "windows-service",
-            "run-upgrade-acceptance.ps1"));
+            "run-installer-acceptance.ps1"));
         var functionStart = harness.IndexOf("function Assert-ProcessIdentityGone", StringComparison.Ordinal);
-        var functionEnd = harness.IndexOf("function Assert-NoFilesInUseEvidence", functionStart, StringComparison.Ordinal);
+        var functionEnd = harness.IndexOf("function Invoke-ExactInstaller", functionStart, StringComparison.Ordinal);
 
         Assert.True(functionStart >= 0, "Windows upgrade acceptance must define Assert-ProcessIdentityGone.");
         Assert.True(functionEnd > functionStart, "Windows upgrade acceptance must keep Assert-ProcessIdentityGone as a bounded helper.");
 
         var helper = harness[functionStart..functionEnd];
         Assert.Contains("[DateTime]::UtcNow.AddSeconds(", helper, StringComparison.Ordinal);
-        Assert.Contains("Get-Process -Id", helper, StringComparison.Ordinal);
+        Assert.Contains("Get-CimInstance Win32_Process", helper, StringComparison.Ordinal);
         Assert.Contains("Start-Sleep -Milliseconds", helper, StringComparison.Ordinal);
         Assert.Contains("while ([DateTime]::UtcNow -lt $deadline)", helper, StringComparison.Ordinal);
     }

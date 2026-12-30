@@ -5,7 +5,7 @@ Unicode true
 !include "metadata.nsh"
 
 !if ${NSIS_PTR_SIZE} != 4
-  !error "A2a requires x86 NSIS stub."
+  !error "WebAssistant requires x86 NSIS stub."
 !endif
 OutFile "${WA_ARTIFACT}"
 InstallDir "$PROGRAMFILES64\WebAssistant"
@@ -63,6 +63,32 @@ Var HelperReason
 
 !macro CheckFile PATH
   !insertmacro CheckPath "${PATH}" 0
+!macroend
+
+; Сверяем только имена текущего каталога. Вложенные папки проверяем
+; после CheckDirectory, который отклоняет точки повторного анализа.
+!macro BeginInventory DIR ID
+  ${If} $0 != -1
+    ClearErrors
+    FindFirst $0 $1 "${DIR}\*"
+    IfErrors failed
+inventory_${ID}:
+    StrCmp $1 "." known_${ID}
+    StrCmp $1 ".." known_${ID}
+!macroend
+
+!macro EndInventory DIR ID
+    FindClose $0
+    StrCpy $FailureReason "В папке программы найден посторонний файл или каталог.$\r$\n${DIR}\$1$\r$\n$\r$\nПеренесите его в другое место и повторите удаление."
+    Goto failed
+known_${ID}:
+    ClearErrors
+    FindNext $0 $1
+    IfErrors end_${ID}
+    Goto inventory_${ID}
+end_${ID}:
+    FindClose $0
+  ${EndIf}
 !macroend
 
 !macro RemoveKnownFile PATH
@@ -176,12 +202,15 @@ FunctionEnd
 
 Function InspectInstallation
   StrCpy $RemovalRequired 0
-  StrCpy $RemovalName $ProductDisplayName
+  StrCpy $RemovalName "предыдущей версии"
   !insertmacro CheckDirectory "$INSTDIR"
   !insertmacro RunNsisHelper --inspect-nsis
   StrCpy $InstallMode $HelperExit
   ${If} $InstallMode == 2
     StrCpy $RemovalRequired 1
+    ${If} $HelperReason != ""
+      StrCpy $RemovalName "«$HelperReason»"
+    ${EndIf}
     StrCpy $FailureReason "Подтверждена установка MSI/Burn."
   ${ElseIf} $InstallMode != 0
   ${AndIf} $InstallMode != 3
@@ -212,7 +241,7 @@ FunctionEnd
 ; UninstallString из реестра, не меняем SCM и не продолжаем установку.
 Function ShowRemovalRequired
   IfSilent done
-  MessageBox MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON1 "Перед установкой новой версии необходимо удалить ранее установленное приложение «$RemovalName».$\r$\n$\r$\nОткройте «Программы и компоненты», выберите приложение и нажмите «Удалить». После завершения удаления снова запустите этот установщик.$\r$\n$\r$\nОткрыть список установленных программ сейчас?" /SD IDNO IDNO done
+  MessageBox MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON1 "Сначала удалите приложение $RemovalName через Windows.$\r$\n$\r$\nСохраните копию настроек и данных. В «Программах и компонентах» выберите приложение и нажмите «Удалить». Затем снова запустите установщик.$\r$\n$\r$\nОткрыть список установленных программ сейчас?" /SD IDNO IDNO done
   ; Явное согласие пользователя: передаём право активации только Windows Shell,
   ; который может открыть окно в уже работающем процессе Explorer.
   System::Call 'user32::GetShellWindow() p .r0'
@@ -226,7 +255,7 @@ Function ShowRemovalRequired
   ClearErrors
   ExecShell "open" "$SYSDIR\control.exe" "/name Microsoft.ProgramsAndFeatures" SW_SHOWNORMAL
   IfErrors 0 done
-  MessageBox MB_OK|MB_ICONINFORMATION "Не удалось открыть список программ. Нажмите Win+R, введите appwiz.cpl и удалите прежнюю версию приложения «$RemovalName»." /SD IDOK
+  MessageBox MB_OK|MB_ICONINFORMATION "Не удалось открыть список программ. Нажмите Win+R, введите appwiz.cpl и удалите приложение $RemovalName." /SD IDOK
 done:
 FunctionEnd
 
@@ -422,10 +451,11 @@ Section "Uninstall"
   StrCpy $FailureReason "Не удалось проверить службу. Попросите администратора проверить регистрацию службы WebAssistant."
   !insertmacro CheckDirectory "$INSTDIR"
   !include "check-dirs.nsh"
+  !insertmacro CheckFile "$INSTDIR\.nsis-managed-files"
+  !insertmacro CheckFile "$INSTDIR\uninstall.exe"
   !insertmacro CheckDirectory "$APPDATA\WebAssistant"
   !insertmacro CheckDirectory "$APPDATA\WebAssistant\config"
   !insertmacro CheckFile "$APPDATA\WebAssistant\config\appsettings.json"
-  !insertmacro CheckFile "$INSTDIR\WebAssistant.UpgradePreflight.exe"
   SetOutPath "$INSTDIR"
   ClearErrors
   ExecWait '"$SYSDIR\sc.exe" query WebAssistant' $0

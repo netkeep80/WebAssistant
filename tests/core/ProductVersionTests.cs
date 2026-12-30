@@ -46,7 +46,7 @@ public sealed class ProductVersionTests
     public void CrossPlatformPackaging_ConsumesAndShipsPersistedVersion()
     {
         var linux = ReadRepositoryFile("webassist/build/linux/package.sh");
-        var windows = ReadRepositoryFile("webassist/build/windows/package.ps1");
+        var windows = ReadRepositoryFile("webassist/build/windows/nsis/Program.cs");
 
         Assert.Contains("VERSION", linux);
         Assert.Contains("-p:ProductVersion=", linux);

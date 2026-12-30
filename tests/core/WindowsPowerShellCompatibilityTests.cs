@@ -11,7 +11,6 @@ public sealed class WindowsPowerShellCompatibilityTests
         var productRoot = Path.Combine(repositoryRoot, "webassist");
         var scripts = new[]
         {
-            Path.Combine(productRoot, "build", "windows", "package.ps1"),
             Path.Combine(productRoot, "install", "windows", "install.ps1"),
             Path.Combine(productRoot, "install", "windows", "uninstall.ps1")
         };

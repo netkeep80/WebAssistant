@@ -103,100 +103,53 @@ jobs:
   build-windows-installer:
     name: Build Windows installer artifact once
     if: ${{ inputs.run_windows }}
-    runs-on: windows-2025
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PREVIOUS_REF: a0bd565e6c5c14fcbd6d6b6a349c197c83c766dc
     steps:
-      - name: Checkout exact source
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.source_ref }}
-
-      - name: Set up .NET 10
-        uses: actions/setup-dotnet@v5
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.PREVIOUS_REF }}
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-
-      - name: Create isolated product export root
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $source = Join-Path $env:GITHUB_WORKSPACE 'webassist'
-          $exportRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-export-root'
-
-          if (Test-Path -LiteralPath $exportRoot) {
-              Remove-Item -LiteralPath $exportRoot -Recurse -Force
-          }
-          New-Item -Path $exportRoot -ItemType Directory -Force | Out-Null
-          Get-ChildItem -LiteralPath $source -Force |
-              Copy-Item -Destination $exportRoot -Recurse -Force
-
-          $required = @(
-              'WebAssistant.sln',
-              '.gitlab-ci.yml',
-              'README.md',
-              'VERSION',
-              'build/common/default-appsettings.json',
-              'build/common/write-provenance.ps1',
-              'build/windows/package.bat',
-              'build/windows/package.ps1',
-              'build/windows/upgrade-preflight/WebAssistant.UpgradePreflight.csproj',
-              'build/windows/installer/WebAssistant.Package.wixproj',
-              'build/windows/installer/WebAssistant.Bundle.wixproj'
-          )
-          foreach ($relativePath in $required) {
-              if (-not (Test-Path -LiteralPath (Join-Path $exportRoot $relativePath) -PathType Leaf)) {
-                  throw "Isolated export root is missing $relativePath"
-              }
-          }
-
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "WEBASSISTANT_EXPORT_ROOT=$exportRoot"
-
-      - name: Build canonical versioned EXE and evidence
-        shell: pwsh
+      - name: Build NSIS from isolated exports with the GitLab compiler
+        shell: bash
         env:
           WEBASSISTANT_SOURCE_SHA: ${{ inputs.source_ref }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $outputRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-artifacts'
-          if (Test-Path -LiteralPath $outputRoot) {
-              Remove-Item -LiteralPath $outputRoot -Recurse -Force
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis=3.09-4ubuntu1
+          build_nsis() {
+            local export_root="$RUNNER_TEMP/$1-export" output="$RUNNER_TEMP/$1-artifacts"
+            mkdir "$export_root"
+            cp -a "$2/." "$export_root/"
+            test -f "$export_root/build/windows/upgrade-preflight/WebAssistant.UpgradePreflight.csproj"
+            WEBASSISTANT_SOURCE_SHA="$3" bash "$export_root/build/windows/nsis/package.sh" "$output"
+            local version
+            version="$(tr -d '\r\n' < "$export_root/VERSION")"
+            (cd "$output" && sha256sum --check "WebAssistant-win-x64-nsis-$version.exe.sha256")
           }
-          New-Item -Path $outputRoot -ItemType Directory -Force | Out-Null
-
-          $packageBatch = Join-Path $env:WEBASSISTANT_EXPORT_ROOT 'build/windows/package.bat'
-          & $packageBatch -OutputDirectory $outputRoot
-          if ($LASTEXITCODE -ne 0) {
-              throw "Canonical Windows producer failed with exit code $LASTEXITCODE."
-          }
-
-          $version = (Get-Content -LiteralPath (Join-Path $env:WEBASSISTANT_EXPORT_ROOT 'VERSION') -Raw).Trim()
-          $artifact = Join-Path $outputRoot "WebAssistant-win-x64-$version.exe"
-          foreach ($requiredPath in @($artifact, "$artifact.sha256", "$artifact.provenance.json")) {
-              if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-                  throw "Canonical Windows producer did not create $requiredPath"
-              }
-          }
-
-      - name: Upload immutable Windows installer bytes
-        uses: actions/upload-artifact@v4
+          build_nsis windows webassist "$WEBASSISTANT_SOURCE_SHA"
+          build_nsis baseline previous/webassist "$PREVIOUS_REF"
+      - uses: actions/upload-artifact@v4
         with:
           name: webassistant-windows-installer-${{ inputs.source_ref }}
-          path: |
-            ${{ runner.temp }}/webassistant-windows-artifacts/WebAssistant-win-x64-*.exe
-            ${{ runner.temp }}/webassistant-windows-artifacts/WebAssistant-win-x64-*.exe.sha256
-            ${{ runner.temp }}/webassistant-windows-artifacts/WebAssistant-win-x64-*.exe.provenance.json
+          path: ${{ runner.temp }}/windows-artifacts/WebAssistant-win-x64-nsis-*.exe*
           if-no-files-found: error
           retention-days: 7
-
-      - name: Cleanup Windows producer workspace
-        if: always()
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          if ($env:WEBASSISTANT_EXPORT_ROOT -and (Test-Path -LiteralPath $env:WEBASSISTANT_EXPORT_ROOT)) {
-              Remove-Item -LiteralPath $env:WEBASSISTANT_EXPORT_ROOT -Recurse -Force -ErrorAction SilentlyContinue
-          }
-          $outputRoot = Join-Path $env:RUNNER_TEMP 'webassistant-windows-artifacts'
-          if (Test-Path -LiteralPath $outputRoot) {
-              Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
-          }
+      # Keep the upgrade fixture outside the release artifact pattern.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nsis-baseline-${{ inputs.source_ref }}
+          path: ${{ runner.temp }}/baseline-artifacts/WebAssistant-win-x64-nsis-0.3.126.exe*
+          if-no-files-found: error
+          retention-days: 7
