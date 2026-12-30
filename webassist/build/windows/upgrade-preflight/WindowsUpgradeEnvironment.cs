@@ -268,6 +268,25 @@ internal sealed class WindowsUpgradeEnvironment : IUpgradeEnvironment
         win32Error == ErrorAccessDenied &&
         processWaitResult == WaitObject0;
 
+    internal static void CheckImageFailure(
+        int processId, int parentProcessId, bool allowInaccessible, int error, Func<uint, uint> wait)
+    {
+        if (!allowInaccessible || error != ErrorAccessDenied)
+            throw Win32Failure($"QueryFullProcessImageName(pid={processId})", error);
+
+        // При выходе worker путь уже может быть недоступен до сигнала процесса.
+        // Ждём один раз на том же дескрипторе, не открывая процесс заново по PID.
+        const uint exitGraceMilliseconds = 500;
+        var result = wait(exitGraceMilliseconds);
+        if (CanSkipWorkerImageError(allowInaccessible, error, result)) return;
+        if (result == WaitFailed)
+            throw Win32Failure($"WaitForSingleObject(pid={processId})");
+
+        throw Win32Failure(
+            $"QueryFullProcessImageName(pid={processId}, parentPid={parentProcessId}, processWait=0x{result:X8})",
+            error, "Не удалось проверить процесс сканера. Завершите сканирование, закройте программы для сканирования и повторите установку.");
+    }
+
     internal static bool IsWorkerSnapshotCandidate(string executableName) =>
         string.Equals(
             executableName,
@@ -510,26 +529,9 @@ internal sealed class WindowsUpgradeEnvironment : IUpgradeEnvironment
         var size = capacity;
         if (!QueryFullProcessImageName(handle, 0, path, ref size))
         {
-            var error = Marshal.GetLastWin32Error();
-            if (allowInaccessible && error == ErrorAccessDenied)
-            {
-                var waitResult = WaitForSingleObject(handle, 0);
-                if (CanSkipWorkerImageError(allowInaccessible, error, waitResult))
-                {
-                    return null;
-                }
-
-                if (waitResult == WaitFailed)
-                {
-                    throw Win32Failure($"WaitForSingleObject(pid={processId})");
-                }
-
-                throw Win32Failure(
-                    $"QueryFullProcessImageName(pid={processId}, parentPid={parentProcessId}, processWait=0x{waitResult:X8})",
-                    error);
-            }
-
-            throw Win32Failure($"QueryFullProcessImageName(pid={processId})", error);
+            CheckImageFailure(processId, parentProcessId, allowInaccessible,
+                Marshal.GetLastWin32Error(), timeout => WaitForSingleObject(handle, timeout));
+            return null;
         }
 
         if (!GetProcessTimes(handle, out var creation, out _, out _, out _))
@@ -589,12 +591,12 @@ internal sealed class WindowsUpgradeEnvironment : IUpgradeEnvironment
         }
     }
 
-    private static UpgradePreflightException Win32Failure(string operation, int? errorOverride = null)
+    private static UpgradePreflightException Win32Failure(string operation, int? errorOverride = null, string? userMessage = null)
     {
         var error = errorOverride ?? Marshal.GetLastWin32Error();
         var message = new Win32Exception(error).Message;
         return new UpgradePreflightException(
-            $"{operation} failed with Win32 error {error}: {message}");
+            $"{operation} failed with Win32 error {error}: {message}") { UserMessage = userMessage };
     }
 
     private const uint NativeServiceStopped = 0x00000001;
