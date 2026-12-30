@@ -11,7 +11,7 @@ public sealed class CurrentStateDocumentationTests
 
         Assert.Contains("/v1/filesystem/list", readme, StringComparison.Ordinal);
         Assert.Contains("v0.3", readme, StringComparison.Ordinal);
-        Assert.Contains("v0.2.1", readme, StringComparison.Ordinal);
+        Assert.Contains("Текущая принятая пара — v0.2.2", readme, StringComparison.Ordinal);
         Assert.Contains("остаётся кандидатом", readme, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(
             "browser-facing filesystem routes в текущем accepted baseline отсутствуют",

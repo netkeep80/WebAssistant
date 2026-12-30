@@ -2,7 +2,7 @@ using Xunit;
 
 namespace WebAssistant.CoreTests;
 
-// Имя файла временно сохраняется как evidence-path current accepted v0.2.1.
+// Путь к этому тесту закреплён в принятой спецификации соответствия.
 // Candidate v0.3 этот legacy path больше не требует.
 public sealed class RootedContainmentCompatibilityTests
 {
