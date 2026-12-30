@@ -159,7 +159,7 @@
     "webassist/install/linux/configuration-lifecycle.sh",
     "webassist/build/windows/upgrade-preflight/NsisResidualInstall.cs",
     "tests/core/NsisResidualInstallTests.cs",
-    "tests/distribution/nsis-candidate.test.sh",
+    "tests/distribution/nsis-package.test.sh",
     "tests/windows-service/naps2-runtime-integrity.ps1"
   ],
   "vectors": [

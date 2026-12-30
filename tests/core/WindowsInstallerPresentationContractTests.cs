@@ -28,7 +28,6 @@ public sealed class WindowsInstallerPresentationContractTests
         var packager = ReadRequired("webassist/build/windows/nsis/Program.cs");
         Assert.Contains("branding/webassistant-icon.svg", packager);
         Assert.Contains("branding/webassistant-icon.ico", packager);
-        Assert.DoesNotContain("кандидат NSIS", packager);
     }
 
     private static string ReadRequired(string relativePath)

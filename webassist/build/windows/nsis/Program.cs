@@ -162,7 +162,7 @@ internal static class Program
                 foreach (var file in published) File.Delete(file);
                 throw;
             }
-            Console.WriteLine($"NSIS A2: {artifact}; SDK={sdk}; makensis={nsisVersion}; установка NOT RUN");
+            Console.WriteLine($"Собран {artifact} (SDK {sdk}, makensis {nsisVersion})");
         }
         finally
         {

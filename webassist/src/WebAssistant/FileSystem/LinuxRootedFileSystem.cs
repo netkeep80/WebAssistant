@@ -183,8 +183,19 @@ internal sealed class LinuxRootedFileSystem : IRootedFileSystem, IDisposable
                             $"Не удалось изолировать umask, errno={Marshal.GetLastPInvokeError()}.");
                     }
 
-                    _ = Umask(0);
-                    done.SetResult(create());
+                    // При завершении задачи пул может создать поток и унаследовать текущую маску.
+                    T result;
+                    var previousMask = Umask(0);
+                    try
+                    {
+                        result = create();
+                    }
+                    finally
+                    {
+                        _ = Umask(previousMask);
+                    }
+
+                    done.SetResult(result);
                 }
                 catch (Exception error)
                 {

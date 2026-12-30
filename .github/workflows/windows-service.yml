@@ -23,7 +23,6 @@ on:
       - 'tests/core/ConfigurationOwnershipTests.cs'
       - 'webassist/build/common/**'
       - 'webassist/build/windows/**'
-      - 'webassist/install/windows/**'
       - 'webassist/src/WebAssistant/**'
       - 'webassist/vendor/**'
       - 'webassist/NuGet.Config'

@@ -92,23 +92,12 @@ public sealed class SystemServiceProductTests
         var projectPath = Path.Combine(product, "src", "WebAssistant", "WebAssistant.csproj");
         var programPath = Path.Combine(product, "src", "WebAssistant", "Program.cs");
         var packageDefinition = Path.Combine(product, "build", "windows", "nsis", "installer.nsi");
-        var installScript = Path.Combine(product, "install", "windows", "install.ps1");
-        var installBatch = Path.Combine(product, "install", "windows", "install.bat");
-        var uninstallScript = Path.Combine(product, "install", "windows", "uninstall.ps1");
-        var uninstallBatch = Path.Combine(product, "install", "windows", "uninstall.bat");
         var documentation = Path.Combine(product, "docs", "windows-service.md");
         var acceptance = Path.Combine(root, "tests", "windows-service", "run-service-acceptance.ps1");
         var upgradeAcceptance = Path.Combine(root, "tests", "windows-service", "run-installer-acceptance.ps1");
         var workflow = Path.Combine(root, ".github", "workflows", "windows-service.yml");
 
         Assert.True(File.Exists(packageDefinition));
-
-        // Accepted v0.2 still requires these legacy evidence paths. They are no longer
-        // the canonical installer implementation surface and must not be packaged.
-        Assert.True(File.Exists(installScript));
-        Assert.True(File.Exists(installBatch));
-        Assert.True(File.Exists(uninstallScript));
-        Assert.True(File.Exists(uninstallBatch));
         Assert.True(File.Exists(documentation));
         Assert.True(File.Exists(acceptance));
         Assert.True(File.Exists(upgradeAcceptance));

@@ -15,10 +15,7 @@ public sealed class PackagingLayoutTests
             "webassist/install/linux/install.sh",
             "webassist/install/linux/uninstall.sh",
             "webassist/install/linux/webassist.service",
-            "webassist/install/windows/install.bat",
-            "webassist/install/windows/install.ps1",
-            "webassist/install/windows/uninstall.bat",
-            "webassist/install/windows/uninstall.ps1"
+            "webassist/build/windows/nsis/installer.nsi"
         };
 
         foreach (var relativePath in expectedFiles)
@@ -117,23 +114,6 @@ public sealed class PackagingLayoutTests
         Assert.Contains(@"%~dp0nsis\package.bat", wrapper);
         foreach (var ext in new[] { "sh", "bat" })
             Assert.Contains("NsisPackager.csproj", ReadRequired($"webassist/build/windows/nsis/package.{ext}"));
-    }
-
-    [Fact]
-    public void WindowsInstall_WritesJsonRuntimeConfiguration()
-    {
-        var install = ReadRequired("webassist/install/windows/install.ps1");
-
-        Assert.Contains("$serviceName = \"WebAssistant\"", install);
-        Assert.Contains("ProgramFiles\\WebAssistant", install);
-        Assert.Contains("ProgramData", install);
-        Assert.Contains("WebAssistant = @{", install);
-        Assert.Contains("Cors = @{", install);
-        Assert.Contains("Enabled =", install);
-        Assert.Contains("AllowedOrigins", install);
-        Assert.Contains("FileSystem = @{", install);
-        Assert.Contains("RootDirectory", install);
-        Assert.Contains("appsettings.json", install);
     }
 
     private static string ReadRequired(string relativePath)

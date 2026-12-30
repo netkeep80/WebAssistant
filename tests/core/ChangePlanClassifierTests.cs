@@ -297,7 +297,7 @@ public sealed class ChangePlanClassifierTests
     }
 
     [Theory]
-    [InlineData("contracts/webassistant-contract-v0.3.json", "webassist/install/windows/install.ps1")]
+    [InlineData("contracts/webassistant-contract-v0.3.json", "webassist/build/windows/nsis/installer.nsi")]
     [InlineData("contracts/webassistant-contract-v0.3.json", "ci/change-plan.sh")]
     public void SharedChanges_NeverSuppressLaterDistributionRequirements(string shared, string distribution)
     {
