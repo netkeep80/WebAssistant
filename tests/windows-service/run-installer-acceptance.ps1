@@ -231,6 +231,14 @@ function Get-StateAcls {
     }
     return $acl
 }
+function Assert-StateAcls($Expected, [string]$Stage) {
+    $actual = Get-StateAcls
+    foreach ($path in $Expected.Keys) {
+        if ($actual[$path] -cne $Expected[$path]) {
+            throw "$Stage изменил ACL $path. Было $($Expected[$path]), стало $($actual[$path])."
+        }
+    }
+}
 function Get-InstallSnapshot {
     $files = @(Get-ChildItem -LiteralPath $install -Recurse -File -Force |
         Sort-Object FullName | ForEach-Object { [ordered]@{ path = $_.FullName.Substring($install.Length); sha = Hash-File $_.FullName } })
@@ -464,7 +472,6 @@ foreach ($directory in @('logs', 'data')) {
     [IO.File]::WriteAllText($file, 'NSIS acceptance sentinel')
     $sentinels[$file] = Hash-File $file
 }
-$stateAcls = Get-StateAcls | ConvertTo-Json -Compress
 function Assert-PreservedState {
     if ((Hash-File $config) -cne $activeHash) { throw 'Изменился active config.' }
     foreach ($file in $sentinels.Keys) {
@@ -481,13 +488,16 @@ $inheritOnly.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
     $usersSid, 'ReadAndExecute', 'ObjectInherit', 'InheritOnly, NoPropagateInherit', 'Allow'))
 try {
     Set-Acl -LiteralPath $state -AclObject $inheritOnly
-    $expectedAcl = (Get-Acl -LiteralPath $state).Sddl
+    $expectedAcl = Get-StateAcls
     Invoke-ExactInstaller
     Assert-NoWork
     Assert-PreservedState
-    if ((Get-Acl -LiteralPath $state).Sddl -cne $expectedAcl) { throw 'Изменён безопасный ACL.' }
+    Assert-StateAcls $expectedAcl 'Repair с наследованием'
 } finally { Set-Acl -LiteralPath $state -AclObject $rootAcl }
 
+# Set-Acl itself can change inheritance flags. Compare the next operations
+# with the restored fixture, never across an intentional root ACL change.
+$stateAcls = Get-StateAcls
 # Environment-specific config is a runtime input, not just appsettings.json.
 $extraAclFile = Join-Path (Split-Path -Parent $config) ('appsettings.Acl-' + [Guid]::NewGuid().ToString('N') + '.json')
 [IO.File]::WriteAllText($extraAclFile, '{}')
@@ -535,6 +545,7 @@ try {
 Invoke-ExactInstaller
 Assert-NoWork
 Assert-PreservedState
+Assert-StateAcls $stateAcls 'Repair после отказа'
 Write-Host 'NSIS_ACL_REPAIR_AND_RETRY_NATIVE=PASS'
 
 # F02: empty work, interrupted v1 marker, valid v2 staging, unknown state.
@@ -604,6 +615,7 @@ Write-Host 'NSIS_LOCKED_EXAMPLE_ROLLBACK_FIXTURE_NATIVE=PASS'
 Invoke-ExactInstaller
 Assert-PreservedState
 if ((Hash-File $example) -cne $exampleHash) { throw 'Прямой repair не обновил example.' }
+Assert-StateAcls $stateAcls 'Repair с заменой образца'
 # _?= runs the uninstaller in place so the exit code belongs to the failing check.
 foreach ($folder in @($install, (Split-Path -Parent (Get-ChildItem -LiteralPath $install -Recurse -File |
     Where-Object { $_.DirectoryName -ne $install } | Select-Object -First 1).FullName))) {
@@ -621,7 +633,7 @@ foreach ($folder in @($install, (Split-Path -Parent (Get-ChildItem -LiteralPath 
 }
 Invoke-CandidateUninstall
 Assert-PreservedState
-if ((Get-StateAcls | ConvertTo-Json -Compress) -cne $stateAcls) { throw 'Uninstall изменил ACL состояния.' }
+Assert-StateAcls $stateAcls 'Uninstall'
 foreach ($relative in $residualHashes.Keys) {
     if ((Hash-File (Join-Path $backup $relative)) -cne $residualHashes[$relative]) { throw "Резервная копия изменена при uninstall." }
 }
@@ -629,7 +641,8 @@ foreach ($relative in $residualHashes.Keys) {
 [IO.File]::WriteAllText($example, 'stale example for NSIS acceptance')
 Invoke-ExactInstaller
 Assert-PreservedState
-if ((Hash-File $example) -cne $exampleHash -or (Get-StateAcls | ConvertTo-Json -Compress) -cne $stateAcls) { throw 'Reinstall не сохранил ACL или не восстановил example.' }
+Assert-StateAcls $stateAcls 'Reinstall'
+if ((Hash-File $example) -cne $exampleHash) { throw 'Reinstall не восстановил example.' }
 # Direct forward transition after clean install, operation, repair, uninstall/reinstall.
 if ($NextArtifactPath) {
     $next = Assert-CompanionArtifact $NextArtifactPath $NextSourceSha $NextVersion
@@ -637,7 +650,7 @@ if ($NextArtifactPath) {
     if ($p.ExitCode -ne 0) { throw "Обновление на следующую версию exit=$($p.ExitCode)" }
     Assert-RunningVersion $NextVersion
     Assert-PreservedState
-    if ((Get-StateAcls | ConvertTo-Json -Compress) -cne $stateAcls) { throw 'Следующая версия изменила ACL.' }
+    Assert-StateAcls $stateAcls 'Следующий установщик'
     Assert-NoWork
     Write-Host 'NSIS_FORWARD_LIFECYCLE_NATIVE=PASS'
 } else { Write-Host 'NSIS_FORWARD_LIFECYCLE_NATIVE=NOT_RUN (нужен следующий точный EXE)' }
@@ -737,6 +750,7 @@ if ($PreviousArtifactPath) {
     if ((Hash-File $example) -ceq $exampleHash) { throw 'Не подготовлен отличающийся прежний образец для проверки обновления.' }
     Invoke-ExactInstaller -SkipServiceAcceptance
     if ((Hash-File $example) -cne $exampleHash) { throw 'Обновление между версиями не установило образец кандидата.' }
+    Assert-StateAcls $stateAcls 'Обновление'
     Write-Host 'NSIS_UPGRADE_EXAMPLE_NATIVE=PASS'
     # Observe the upgrade itself before the service harness stops/restarts anything.
     Assert-RunningVersion $ExpectedVersion

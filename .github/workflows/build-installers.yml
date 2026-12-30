@@ -136,7 +136,11 @@ jobs:
             mkdir "$export_root"
             cp -a "$2/." "$export_root/"
             test -f "$export_root/build/windows/upgrade-preflight/WebAssistant.UpgradePreflight.csproj"
-            (cd "$export_root" && dotnet --version && WEBASSISTANT_SOURCE_SHA="$3" bash build/windows/nsis/package.sh "$output")
+            (
+              cd "$export_root"
+              dotnet --version
+              WEBASSISTANT_SOURCE_SHA="$3" bash "$export_root/build/windows/nsis/package.sh" "$output"
+            )
             local version
             version="$(tr -d '\r\n' < "$export_root/VERSION")"
             (cd "$output" && sha256sum --check "WebAssistant-win-x64-nsis-$version.exe.sha256")
